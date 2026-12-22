@@ -1,0 +1,23 @@
+# Replace the Node executable path as in cloud-drive.service.example.
+# Copy to /etc/systemd/system/cloud-drive-backup.service after application validation.
+[Unit]
+Description=Cloud Drive verified local backup
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=cloud-drive
+Group=cloud-drive-read
+WorkingDirectory=/www/wwwroot/cloud-drive
+EnvironmentFile=/etc/cloud-drive/cloud-drive.env
+ExecStart=/opt/node24/bin/node /www/wwwroot/cloud-drive/apps/api/dist/cli.js backup:create
+TimeoutStartSec=6h
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/www/cloud-drive-data
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cloud-drive-backup

@@ -1,0 +1,18 @@
+# Confirm the aaPanel nginx PID path and www worker account before installing.
+# App collector must support rename/create and drain the old inode.
+/www/wwwlogs/cloud-drive/*.log {
+    daily
+    maxsize 100M
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 www cloud-drive-read
+    sharedscripts
+    postrotate
+        if [ -f /www/server/nginx/logs/nginx.pid ]; then
+            kill -USR1 "$(cat /www/server/nginx/logs/nginx.pid)"
+        fi
+    endscript
+}

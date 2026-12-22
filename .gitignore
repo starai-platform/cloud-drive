@@ -1,0 +1,59 @@
+# Dependencies and generated output (all workspaces)
+node_modules/
+dist/
+coverage/
+.vite/
+.vitest/
+.cache/
+*.tsbuildinfo
+.eslintcache
+
+# Local configuration and credentials; keep the documented example
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# User data and runtime state (never remove these to clean a checkout)
+/data/
+/storage/
+/backups/
+/logs/
+/uploads/
+/blobs/
+/staging/
+/quarantine/
+/tmp/
+/temp/
+.windows-runtime/
+*.log
+*.part
+
+# Downloaded tools, private audits, local validation and browser output
+/.tools/
+/docs/local/
+/docs/evidence/
+/release/
+/artifacts/
+playwright-report/
+test-results/
+
+# Editor, operating system and Python caches
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+__pycache__/
+*.py[cod]

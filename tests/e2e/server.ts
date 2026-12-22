@@ -1,0 +1,14 @@
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {loadConfig} from '../../apps/api/src/config.js';
+import {openDatabase,migrateDatabase} from '../../apps/api/src/db.js';
+import {createUser} from '../../apps/api/src/auth.js';
+import {createApp} from '../../apps/api/src/app.js';
+const directory=await mkdtemp(path.join(tmpdir(),'cloud-drive-e2e-'));
+const config=loadConfig({NODE_ENV:'test',APP_DATA_ROOT:directory,ADMIN_ORIGIN:'http://127.0.0.1:6173',DOWNLOAD_ORIGIN:'http://127.0.0.1:17310',PORT:'17310',MIN_FREE_DISK_BYTES:'0',MIN_FREE_DISK_PERCENT:'0'});
+const db=openDatabase(config);migrateDatabase(db);
+await createUser(db,'e2eadmin','e2e-only-password');await createUser(db,'e2eviewer','e2e-view-password','viewer');
+const app=await createApp({config,db,logger:false});await app.listen({host:config.host,port:config.port});
+const stop=async():Promise<void>=>{await app.close();db.close();if(path.dirname(directory)===tmpdir())await rm(directory,{recursive:true,force:true});};
+for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{void stop().then(()=>process.exit(0));});

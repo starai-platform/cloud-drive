@@ -1,0 +1,21 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 2
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{py,ps1}]
+indent_size = 4
+
+[*.{cmd,bat,ps1}]
+end_of_line = crlf
+
+# Applied migrations are immutable, including whitespace and line endings.
+[database/migrations/*.sql]
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = false

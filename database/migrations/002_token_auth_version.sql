@@ -1,0 +1,1 @@
+ALTER TABLE api_tokens ADD COLUMN owner_auth_version INTEGER NOT NULL DEFAULT 1;

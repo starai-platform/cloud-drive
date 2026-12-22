@@ -1,0 +1,53 @@
+{
+  "name": "cloud-drive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11.16.0"
+  },
+  "scripts": {
+    "prepare": "npm run build -w @cloud-drive/contracts",
+    "dev": "concurrently -k -n api,web \"npm run dev -w @cloud-drive/api\" \"npm run dev -w @cloud-drive/web\"",
+    "build": "npm run build -w @cloud-drive/contracts && npm run build -w @cloud-drive/api && npm run build -w @cloud-drive/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint apps packages tests scripts/start-windows.mjs scripts/check-repo.mjs",
+    "check:repo": "node scripts/check-repo.mjs",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "db:migrate": "tsx --env-file-if-exists=.env apps/api/src/cli.ts migrate",
+    "user:create": "tsx --env-file-if-exists=.env apps/api/src/cli.ts user:create",
+    "verify:storage": "tsx --env-file-if-exists=.env apps/api/src/cli.ts storage:verify",
+    "backup:create": "tsx --env-file-if-exists=.env apps/api/src/cli.ts backup:create",
+    "backup:verify": "tsx --env-file-if-exists=.env apps/api/src/cli.ts backup:verify",
+    "restore:verify": "tsx --env-file-if-exists=.env apps/api/src/cli.ts restore:verify",
+    "gc:plan": "tsx --env-file-if-exists=.env apps/api/src/cli.ts gc:plan",
+    "gc:apply": "tsx --env-file-if-exists=.env apps/api/src/cli.ts gc:apply",
+    "test:http": "vitest run --config vitest.http.config.ts",
+    "test:windows": "vitest run --config vitest.windows.config.ts",
+    "restore:create": "tsx --env-file-if-exists=.env apps/api/src/cli.ts restore:create"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "24.10.1",
+    "concurrently": "9.2.5",
+    "eslint": "10.17.0",
+    "eslint-plugin-vue": "10.14.0",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vitest": "5.1.2",
+    "vue-eslint-parser": "10.5.1"
+  },
+  "allowScripts": {
+    "better-sqlite3": false,
+    "argon2@0.45.3": true,
+    "esbuild@0.28.2": true
+  }
+}

@@ -1,0 +1,13 @@
+# Server local time. Do not also schedule the same backup through aaPanel.
+# Copy to /etc/systemd/system/cloud-drive-backup.timer, then enable after validation.
+[Unit]
+Description=Cloud Drive daily local backup schedule
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=10m
+Persistent=true
+Unit=cloud-drive-backup.service
+
+[Install]
+WantedBy=timers.target
