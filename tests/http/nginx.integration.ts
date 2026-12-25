@@ -12,7 +12,7 @@ import {loadConfig} from '../../apps/api/src/config.js';
 import {openDatabase,migrateDatabase} from '../../apps/api/src/db.js';
 import {createUser} from '../../apps/api/src/auth.js';
 import {createApp} from '../../apps/api/src/app.js';
-import {collectLogs} from '../../apps/api/src/operations/metrics.js';
+import {collectLogs,parseLogLine} from '../../apps/api/src/operations/metrics.js';
 import type {AppContext} from '../../apps/api/src/context.js';
 
 const freePort=async():Promise<number>=>{
@@ -20,14 +20,14 @@ const freePort=async():Promise<number>=>{
   const address=server.address();if(!address||typeof address==='string')throw new Error('No port');
   await new Promise<void>(resolve=>server.close(()=>resolve()));return address.port;
 };
-describe('real Nginx download protocol',()=>{
+describe.each([false,true])('real Nginx download protocol (same origin: %s)',sameOrigin=>{
   let app:FastifyInstance;let db:Database.Database;let directory:string;let nginx:ChildProcess;let base:string;let cookie:string;let csrf:string;let token:string;let port:number;
   let config:ReturnType<typeof loadConfig>;
   const fixture=Buffer.from(Array.from({length:8193},(_,index)=>index%251));
   const key='/general/win/nginx-fixture.zip';
   const nginxBin=process.env.NGINX_BIN??(process.platform==='win32'?path.resolve('.tools/nginx-1.30.9/nginx.exe'):'nginx');
   const request=(url:string,init:RequestInit={},download=false):Promise<Response>=>new Promise((resolve,reject)=>{
-    const headers=Object.fromEntries(Object.entries({host:download?'download.test':'drive.test',connection:'close',...(download?{}:{cookie,origin:'http://drive.test','x-csrf-token':csrf}),...init.headers}).filter((pair):pair is [string,string]=>typeof pair[1]==='string'));
+    const headers=Object.fromEntries(Object.entries({host:download&&!sameOrigin?'download.test':'drive.test',connection:'close',...(download?{}:{cookie,origin:'http://drive.test','x-csrf-token':csrf}),...init.headers}).filter((pair):pair is [string,string]=>typeof pair[1]==='string'));
     const body=typeof init.body==='string'?Buffer.from(init.body):init.body instanceof Uint8Array?Buffer.from(init.body):undefined;
     if(body)headers['content-length']=String(body.length);
     const req=httpRequest(`${base}${url}`,{method:init.method??'GET',headers,agent:false},res=>{
@@ -42,7 +42,7 @@ describe('real Nginx download protocol',()=>{
     const temporaryRoot=process.platform==='win32'?path.resolve('.tools'):tmpdir();
     await mkdir(temporaryRoot,{recursive:true});directory=await mkdtemp(path.join(temporaryRoot,'cloud-drive-http-'));await mkdir(path.join(directory,'logs'));await mkdir(path.join(directory,'temp'));await mkdir(path.join(directory,'data'));
     port=await freePort();base=`http://127.0.0.1:${port}`;
-    config=loadConfig({APP_DATA_ROOT:path.join(directory,'data'),ADMIN_ORIGIN:'http://drive.test',DOWNLOAD_ORIGIN:'http://download.test',MIN_FREE_DISK_BYTES:'0',MIN_FREE_DISK_PERCENT:'0',LOG_SOURCE_DOWNLOAD:path.join(directory,'logs/download.access.log')});
+    config=loadConfig({APP_DATA_ROOT:path.join(directory,'data'),ADMIN_ORIGIN:'http://drive.test',DOWNLOAD_ORIGIN:sameOrigin?'http://drive.test':'http://download.test',MIN_FREE_DISK_BYTES:'0',MIN_FREE_DISK_PERCENT:'0',LOG_SOURCE_DOWNLOAD:path.join(directory,'logs/download.access.log'),LOG_SOURCE_ADMIN:path.join(directory,'logs/admin.access.log')});
     db=openDatabase(config);migrateDatabase(db);await createUser(db,'httpadmin','real-http-password');app=await createApp({config,db,logger:false});
     await app.listen({host:'127.0.0.1',port:0});const address=app.server.address();if(!address||typeof address==='string')throw new Error('API port unavailable');
     const slash=(value:string):string=>value.replaceAll('\\','/');
@@ -51,8 +51,9 @@ describe('real Nginx download protocol',()=>{
     const logs=await readFile('deploy/nginx/http-context.conf','utf8');
     const proxy=await readFile('deploy/nginx/proxy-common.inc','utf8');
     const server=async(host:string,download:boolean):Promise<string>=>{
-      const template=await readFile(`deploy/nginx/${download?'download':'admin'}.server.inc`,'utf8');
-      const body=template.replace('include /www/wwwroot/cloud-drive/deploy/nginx/blob-internal.inc;',blob)
+      const template=await readFile(`deploy/nginx/${sameOrigin?'same-origin':download?'download':'admin'}.server.inc`,'utf8');
+      const combined=template.replace('include /www/wwwroot/cloud-drive/deploy/nginx/admin.server.inc;',await readFile('deploy/nginx/admin.server.inc','utf8'));
+      const body=combined.replace('include /www/wwwroot/cloud-drive/deploy/nginx/blob-internal.inc;',blob)
         .replaceAll('include /www/wwwroot/cloud-drive/deploy/nginx/proxy-common.inc;',proxy)
         .replaceAll('http://127.0.0.1:7310',`http://127.0.0.1:${address.port}`)
         .replaceAll('/www/wwwlogs/cloud-drive/',`${slash(path.join(directory,'logs'))}/`)
@@ -60,7 +61,7 @@ describe('real Nginx download protocol',()=>{
       return `server { listen 127.0.0.1:${port}; server_name ${host}; ${body} }`;
     };
     const conf=`worker_processes 1; daemon off; master_process off; pid logs/nginx.pid; error_log logs/error.log info;
-      events { worker_connections 128; } http { ${logs} gzip off; server { listen 127.0.0.1:${port} default_server; server_name _; return 404; } ${await server('drive.test',false)} ${await server('download.test',true)} }`;
+      events { worker_connections 128; } http { ${logs} gzip off; server { listen 127.0.0.1:${port} default_server; server_name _; return 404; } ${await server('drive.test',false)} ${sameOrigin?'':await server('download.test',true)} }`;
     await writeFile(path.join(directory,'nginx.conf'),conf);
     execFileSync(nginxBin,['-t','-p',`${slash(directory)}/`,'-c','nginx.conf'],{cwd:directory,windowsHide:true,stdio:'pipe'});
     nginx=spawn(nginxBin,['-p',`${slash(directory)}/`,'-c','nginx.conf'],{cwd:directory,windowsHide:true,stdio:'ignore'});
@@ -80,7 +81,17 @@ describe('real Nginx download protocol',()=>{
   it('creates via original raw PUT and enforces conditions and immutable keys',async()=>{
     const upload=(body:Buffer,conditional=true)=>request(key,{method:'PUT',headers:{authorization:`Bearer ${token}`,'content-type':'application/octet-stream',...(conditional?{'if-none-match':'*'}:{})},body:new Uint8Array(body)},true);
     expect((await upload(fixture,false)).status).toBe(428);expect((await upload(fixture)).status).toBe(201);expect((await upload(Buffer.from('replacement'))).status).toBe(412);
-    const get=await request(key,{},true);expect(get.status).toBe(200);expect(Buffer.from(await get.arrayBuffer())).toEqual(fixture);expect(get.headers.get('content-encoding')).toBeNull();expect(get.headers.get('location')).toBeNull();expect(get.headers.get('cache-control')).toContain('immutable');
+    const get=await request(key,{},true);expect(get.status).toBe(200);expect(Buffer.from(await get.arrayBuffer())).toEqual(fixture);expect(get.headers.get('content-encoding')).toBeNull();expect(get.headers.get('location')).toBeNull();expect(get.headers.get('cache-control')).toContain('immutable');expect(get.headers.get('content-type')).toBe('application/octet-stream');expect(get.headers.get('content-disposition')).toContain('attachment;');expect(get.headers.get('x-content-type-options')).toBe('nosniff');
+  });
+  it('keeps management routes separate from public asset credentials and missing keys',async()=>{
+    const page=await request('/files');expect(page.status).toBe(200);expect(await page.text()).toContain('<div id="app">');
+    const missing=await request('/general/win/missing.zip',{},true);expect(missing.status).toBe(404);expect(missing.headers.get('content-type')).not.toContain('text/html');
+    if(sameOrigin){
+      expect((await request('/general/win/not-an-asset.txt',{},true)).status).toBe(404);
+      const denied=await request('/general/win/cookie-only.zip',{method:'PUT',headers:{cookie,origin:'http://drive.test','x-csrf-token':csrf,'content-type':'application/octet-stream','if-none-match':'*'},body:new Uint8Array(fixture)},true);
+      expect(denied.status).toBe(401);
+      const download=await request(key,{headers:{cookie}},true);expect(download.status).toBe(200);expect(download.headers.get('set-cookie')).toBeNull();await download.arrayBuffer();
+    }
   });
   it('returns HEAD, exact Range bytes, suffix and 416',async()=>{
     const head=await request(key,{method:'HEAD'},true);expect(head.status).toBe(200);expect(head.headers.get('content-length')).toBe(String(fixture.length));expect((await head.arrayBuffer()).byteLength).toBe(0);
@@ -112,9 +123,23 @@ describe('real Nginx download protocol',()=>{
     const noAuth=await request('/api/v1/files/root/content',{headers:{cookie:''}});expect(noAuth.status).toBe(401);
   });
   it('rejects chunked raw PUT without Content-Length and reads actual Nginx logs',async()=>{
-    const status=await new Promise<number>((resolve,reject)=>{const req=httpRequest(`${base}/general/win/chunked.zip`,{method:'PUT',headers:{host:'download.test',authorization:`Bearer ${token}`,'if-none-match':'*','content-type':'application/octet-stream','transfer-encoding':'chunked'}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode??0));});req.on('error',reject);req.end('bytes');});expect(status).toBe(411);
+    const status=await new Promise<number>((resolve,reject)=>{const req=httpRequest(`${base}/general/win/chunked.zip`,{method:'PUT',headers:{host:sameOrigin?'drive.test':'download.test',authorization:`Bearer ${token}`,'if-none-match':'*','content-type':'application/octet-stream','transfer-encoding':'chunked'}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode??0));});req.on('error',reject);req.end('bytes');});expect(status).toBe(411);
     await new Promise(resolve=>setTimeout(resolve,1200));
     const ctx:AppContext={db,config,auth:()=>{throw new Error('not used');},audit:()=>undefined};await collectLogs(ctx);
     const stats=db.prepare('SELECT SUM(body_bytes) AS bytes,SUM(request_count) AS count FROM download_aggregates').get() as {bytes:number;count:number};expect(stats.bytes).toBeGreaterThan(fixture.length);expect(stats.count).toBeGreaterThan(5);
+    if(sameOrigin){
+      const logs=await Promise.all([['admin',config.logSourceAdmin],['download',config.logSourceDownload]].map(async([kind,file])=>{
+        const source=kind==='admin'?'admin':'download';
+        const lines=(await readFile(file!,'utf8')).trim().split('\n');
+        return lines.map(line=>parseLogLine(line,source)).filter(value=>value!==null);
+      }));
+      const [privateEntries,publicEntries]=logs;
+      expect(privateEntries.some(row=>row.objectKey.startsWith('private:'))).toBe(true);
+      expect(publicEntries.some(row=>row.objectKey==='general/win/nginx-fixture.zip')).toBe(true);
+      expect(stats.bytes).toBe([...privateEntries,...publicEntries].reduce((sum,row)=>sum+row.bodyBytes,0));
+      expect(stats.count).toBe(privateEntries.length+publicEntries.length);
+      await collectLogs(ctx);
+      expect(db.prepare('SELECT SUM(body_bytes) AS bytes,SUM(request_count) AS count FROM download_aggregates').get()).toEqual(stats);
+    }
   });
 });

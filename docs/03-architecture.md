@@ -19,6 +19,8 @@ SQLite 使用本地文件、`foreign_keys=ON`、WAL、`synchronous=FULL`、`busy
 
 ## 2. 数据流
 
+下图展示双域名入口。单域名部署将两个入口合并到同一 HTTPS server，按 API / 制品路径分流；两种方式都由 Node 授权查表、Nginx 发送文件。配置见 [单域名](16-aapanel-single-domain.md) 和 [双域名](08-aapanel-ubuntu24-deployment.md) 部署文档。
+
 ```mermaid
 flowchart TB
   Browser[管理员浏览器] -->|HTTPS /api/v1| AdminNginx[管理域名 Nginx]

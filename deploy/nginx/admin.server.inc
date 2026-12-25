@@ -2,7 +2,7 @@
 root /www/wwwroot/cloud-drive/apps/web/dist;
 index index.html;
 client_max_body_size 1m;
-access_log /www/wwwlogs/cloud-drive/admin.access.log cloud_drive_json buffer=32k flush=1s;
+access_log /www/wwwlogs/cloud-drive/admin.access.log cloud_drive_json buffer=32k flush=1s if=$cd_log_admin;
 error_log /www/wwwlogs/cloud-drive/admin.error.log warn;
 
 include /www/wwwroot/cloud-drive/deploy/nginx/blob-internal.inc;

@@ -14,7 +14,7 @@ npm ci
 
 根 `package.json` 显式禁止 `better-sqlite3` 的安装脚本，直接使用 13.2.0 包内的跨平台预编译模块，避免 npm ci 误触发 node-gyp 回退；Argon2 与 esbuild 只允许已锁定版本的安装脚本。规则通过 [npm allowScripts](https://docs.npmjs.com/cli/v11/commands/npm-approve-scripts/) 维护，干净安装后另做真实数据库、密码验证及构建测试。暂未覆盖预编译模块的其他 CPU/操作系统组合需单独验证。
 
-`.env.example` 是生产双 HTTPS 域名示例，不能直接用于无 TLS 的本地开发。可在根目录创建不提交仓库的 `.env`：
+`.env.example` 是生产 HTTPS 示例，默认管理与下载使用同一域名，也可分别填写两个 HTTPS 来源；不能直接用于无 TLS 的本地开发。可在根目录创建不提交仓库的 `.env`：
 
 ```dotenv
 NODE_ENV=development
@@ -37,7 +37,7 @@ npm run dev
 
 `user:create` 只接受账号和可选角色参数。密码在交互终端隐藏输入两次，没有默认密码，也不允许通过命令行参数传密码。账号初始化会写本项目独立数据库，不连接 dyuapp 数据库。
 
-管理界面为 `http://127.0.0.1:5173`，Vite 将 `/api/v1` 代理到本机 API。开发 Cookie 使用独立名称且仅限开发环境；生产使用 Secure 的 Host Cookie。生产需要按 08 章配置实际双域名、TLS、权限和反向代理。
+管理界面为 `http://127.0.0.1:5173`，Vite 将 `/api/v1` 代理到本机 API。开发 Cookie 使用独立名称且仅限开发环境；生产使用 Secure 的 Host Cookie。生产按 [单域名](16-aapanel-single-domain.md) 或 [双域名](08-aapanel-ubuntu24-deployment.md) 文档配置 TLS、权限和反向代理。
 
 下载保持生产设计：API 鉴权后返回 `X-Accel-Redirect`，实际文件、HEAD、Range 和条件请求由 Nginx 处理。直接访问本地 Node 端口不能替代 Nginx 下载验收；本地前后端开发服务器可以验证管理和上传流程，下载字节验收需另外启用 Nginx。
 

@@ -7,7 +7,9 @@
 | 本地使用与上传 | [运行命令](12-implementation.md)、[Windows 启停](13-windows-local.md)、[批量上传和 URL](14-file-experience.md)、[多个空间](15-workspaces.md) |
 | 理解功能与页面 | [产品需求](02-product-requirements.md)、[Web 管理界面](06-web-management.md) |
 | 开发与接口 | [架构](03-architecture.md)、[数据模型](04-data-model.md)、[API 契约](05-api-contract.md)、[开发与验收](10-development-and-acceptance.md) |
-| 生产部署与接入 | [Ubuntu 24.04 / aaPanel 逐步部署](08-aapanel-ubuntu24-deployment.md)、[更新接入](07-update-integration.md) |
+| 单域名部署 | [Ubuntu 24.04 / aaPanel 单域名完整步骤](16-aapanel-single-domain.md) |
+| 双域名部署 | [Ubuntu 24.04 / aaPanel 双域名完整步骤](08-aapanel-ubuntu24-deployment.md) |
+| 客户端接入 | [更新接入与迁移](07-update-integration.md) |
 | 维护与排查 | [运维与成本](09-operations-and-cost.md)、[决策与参考](11-decisions-and-references.md) |
 | 提交 GitHub | [协作与排除规则](../CONTRIBUTING.md) |
 

@@ -1,4 +1,6 @@
-# Ubuntu 24.04 + aaPanel 部署步骤
+# Ubuntu 24.04 + aaPanel 部署：双域名版
+
+本篇单独部署两个 HTTPS 站点：管理域名 `drive.example.com` 和下载域名 `download.example.com`。只用一个域名时，请使用完整的 [单域名部署文档](16-aapanel-single-domain.md)，不要混用两套站点片段。
 
 适用于已经安装 aaPanel、Git、Nginx、MariaDB、Redis 和 PHP 的服务器。采用 **aaPanel 管理 Nginx / HTTPS，systemd 管理一个 Node API 进程**。
 
@@ -21,7 +23,7 @@
 
 两个域名解析到 VPS。只有 IPv6 也能正常访问时才设置 AAAA。公网需要 80/443，SSH 和面板端口沿用现有管理策略；**无需开放 7310、5173 或额外数据库端口**。
 
-生产配置要求不同的管理 / 下载 HTTPS 主机名。只有服务器 IP 时先准备域名和证书，不要改成同一个 HTTP 地址绕过检查。
+本篇使用不同的管理 / 下载 HTTPS 主机名。只有服务器 IP 时先准备域名和证书；无论哪种域名方案，生产都要求 HTTPS 和 Secure Cookie。
 
 磁盘需容纳文件、分片、合并临时文件、回收站及本机备份。默认至少保留 `max(10 GiB, 磁盘总量的 10%)` 空闲，否则新上传返回 507。内存需同时考虑依赖安装、构建和现有 MariaDB 等服务的占用。
 
@@ -443,7 +445,7 @@ cloud_drive_cli restore:verify /www/cloud-drive-recovery/restore-check-01
 | Unknown log format / 未知 map 变量 | http-context 是否在全局 http 内、站点 include 前加载一次 |
 | duplicate location / 重复 root | 面板默认项和片段冲突；移除冲突项，保留 SSL / ACME |
 | 502 Bad Gateway | systemctl status、journal、Node 绝对路径、迁移和 7310 监听 |
-| Production requires separate HTTPS hosts | 独立 HTTPS Origin、COOKIE_SECURE=true |
+| Production requires HTTPS origins | 管理 / 下载 Origin 都是 HTTPS、COOKIE_SECURE=true |
 | 登录循环 / CSRF 403 | 实际域名 / 协议是否等于 ADMIN_ORIGIN，Host 是否保留，CDN / WAF 是否改写 |
 | 上传 413 | 分片 location 应允许 12m、原始制品 PUT 上限 2g，外层 CDN 可能另有限制 |
 | 上传 507 | 空闲磁盘、上传预留、本机备份、10 GiB / 10% 保护线 |

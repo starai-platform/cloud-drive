@@ -30,7 +30,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const downloadOrigin = originValue(env.DOWNLOAD_ORIGIN ?? 'http://127.0.0.1:7310');
   if(env.COOKIE_SECURE!==undefined&&!['true','false'].includes(env.COOKIE_SECURE))throw new Error('COOKIE_SECURE must be true or false');
   const cookieSecure = (env.COOKIE_SECURE ?? (nodeEnv === 'production' ? 'true' : 'false')) === 'true';
-  if (nodeEnv === 'production' && (!cookieSecure || !adminOrigin.startsWith('https://') || !downloadOrigin.startsWith('https://') || new URL(adminOrigin).hostname === new URL(downloadOrigin).hostname)) throw new Error('Production requires separate HTTPS hosts and Secure cookies');
+  if (nodeEnv === 'production' && (!cookieSecure || !adminOrigin.startsWith('https://') || !downloadOrigin.startsWith('https://'))) throw new Error('Production requires HTTPS origins and Secure cookies');
   new Intl.DateTimeFormat('en',{timeZone:env.TRANSFER_BUDGET_TIMEZONE??'Asia/Shanghai'}).format();
   if(numberValue(env,'UPLOAD_IDLE_TTL_SECONDS',86400,60)>numberValue(env,'UPLOAD_MAX_TTL_SECONDS',604800,60))throw new Error('Upload idle TTL cannot exceed maximum TTL');
   const sqlitePath = path.resolve(env.SQLITE_PATH ?? path.join(dataRoot, 'metadata/cloud-drive.db'));

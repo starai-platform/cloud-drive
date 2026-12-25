@@ -6,7 +6,7 @@
 
 ## 快速启动
 
-**Ubuntu 24.04 + aaPanel 部署：**按 [服务器逐步部署文档](docs/08-aapanel-ubuntu24-deployment.md) 操作，包含拉取仓库、Node 24、生产配置、管理员初始化、双域名 HTTPS、备份和后续更新。本项目使用 SQLite，无需配置 MariaDB 或 Redis。
+**Ubuntu 24.04 + aaPanel 部署：**选择 [单域名版](docs/16-aapanel-single-domain.md) 或 [双域名版](docs/08-aapanel-ubuntu24-deployment.md)。两份文档均包含完整安装、生产配置、HTTPS、备份和更新步骤。本项目使用 SQLite，无需配置 MariaDB 或 Redis。
 
 **Windows 本地使用：双击 [启动云盘.cmd](启动云盘.cmd)**，首次按提示创建管理员。自动完成依赖、构建和 Nginx 启动，打开 `http://127.0.0.1:7311`。停止时双击 [停止云盘.cmd](停止云盘.cmd)。详见 [Windows 一键启动说明](docs/13-windows-local.md)。
 
@@ -23,7 +23,7 @@ npm run dev
 
 首次创建管理员时隐藏输入至少 12 字符密码，无默认账号密码。管理界面：[http://127.0.0.1:5173](http://127.0.0.1:5173)。开发默认数据目录为本项目的 `data/`，不会写入其他项目数据库。
 
-本地无需复制生产 `.env.example`。如需自定义目录、端口、磁盘保护线，参阅 [本地配置与运维](docs/12-implementation.md)。生产必须配置独立 HTTPS 管理域名和下载域名。
+本地无需复制生产 `.env.example`。如需自定义目录、端口、磁盘保护线，参阅 [本地配置与运维](docs/12-implementation.md)。生产使用 HTTPS，可用同一域名或独立管理 / 下载域名，选择对应 Nginx 模板。
 
 文件下载依赖 Nginx 处理 `X-Accel-Redirect`。仅启动 Vite 和 Node 可操作管理与上传；完整下载、HEAD、Range 需要另配置 Nginx。模板在 [deploy/nginx](deploy/nginx/README.md)。
 
@@ -64,12 +64,13 @@ npm run check:repo
 | [02 产品需求](docs/02-product-requirements.md) | MVP、角色、文件与 URL 规则 |
 | [03 架构](docs/03-architecture.md) / [04 数据模型](docs/04-data-model.md) | 存储一致性、目录和约束 |
 | [05 API](docs/05-api-contract.md) / [06 Web](docs/06-web-management.md) | 协议和页面规范 |
-| [07 接入迁移](docs/07-update-integration.md) / [08 部署](docs/08-aapanel-ubuntu24-deployment.md) | 原签名流程、双域名、Nginx 与 systemd |
+| [07 接入迁移](docs/07-update-integration.md) / [08 双域名部署](docs/08-aapanel-ubuntu24-deployment.md) | 原签名流程、Nginx 与 systemd |
 | [09 运维](docs/09-operations-and-cost.md) / [10 验收](docs/10-development-and-acceptance.md) | 备份、预算、开发及上线门槛 |
 | [11 决策](docs/11-decisions-and-references.md) / [12 实施](docs/12-implementation.md) | 已知假设、运行命令、当前边界 |
 | [13 Windows 一键启动](docs/13-windows-local.md) | 双击启动、首次管理员、完整本地下载与停止 |
 | [14 上传和 URL 体验](docs/14-file-experience.md) | 多选/拖拽、目录上传、自动刷新和地址复制 |
 | [15 多空间](docs/15-workspaces.md) | 新建、改名、切换和空间地址 |
+| [16 单域名部署](docs/16-aapanel-single-domain.md) | 一个 HTTPS 站点提供管理、API 和下载 |
 | [GitHub 提交与协作](CONTRIBUTING.md) | 提交范围、排除规则、提交前检查 |
 
 源码：`apps/api`、`apps/web`、`packages/contracts`；正式迁移：`database/migrations`；部署模板：`deploy`；测试：`tests`。

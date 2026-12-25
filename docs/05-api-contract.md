@@ -4,6 +4,8 @@
 
 管理 API：`https://drive.example.com/api/v1`。公开制品协议：`https://download.example.com/<objectKey>`。API 返回 UTF-8 JSON；文件请求返回二进制。后端只监听 `127.0.0.1:7310`。
 
+上述为双域名示例。单域名部署可将公开来源设为相同的 `https://drive.example.com`，公开路径仍为 `/<objectKey>`，不添加额外下载前缀。生产始终要求 HTTPS 和 Secure Cookie。
+
 成功：`{"ok":true,"data":{},"requestId":"uuid"}`。错误：`{"ok":false,"error":{"code":"NAME_CONFLICT","message":"目标目录已有同名文件","retryable":false},"requestId":"uuid"}`。不得返回堆栈、物理路径、数据库 SQL 或凭据。
 
 JSON 请求上限 1 MiB；批量条目最多 200；分页 `limit=50`、最大 200，cursor 为服务端签发或严格校验的稳定分页令牌。排序字段使用白名单、同值以 ID 排序。时间 ISO 8601，大小 bytes；所有路径和 scope 在服务端重新验证。

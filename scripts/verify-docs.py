@@ -108,6 +108,11 @@ def check_json_and_templates():
     assert "proxy_request_buffering off;" in download
     assert "gzip off;" in download
     assert "proxy_pass http://127.0.0.1:7310;" in download
+    same_origin = (ROOT / "deploy/nginx/same-origin.server.inc").read_text(encoding="utf-8")
+    assert "include /www/wwwroot/cloud-drive/deploy/nginx/admin.server.inc;" in same_origin
+    assert 'proxy_set_header Cookie "";' in same_origin
+    assert "proxy_hide_header Set-Cookie;" in same_origin
+    assert "if=$cd_log_public;" in same_origin
     blob = (ROOT / "deploy/nginx/blob-internal.inc").read_text(encoding="utf-8")
     assert "internal;" in blob and "max_ranges 1;" in blob
     assert "alias /www/cloud-drive-data/blobs/;" in blob
