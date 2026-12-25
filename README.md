@@ -6,6 +6,8 @@
 
 ## 快速启动
 
+**Ubuntu 24.04 + aaPanel 部署：**按 [服务器逐步部署文档](docs/08-aapanel-ubuntu24-deployment.md) 操作，包含拉取仓库、Node 24、生产配置、管理员初始化、双域名 HTTPS、备份和后续更新。本项目使用 SQLite，无需配置 MariaDB 或 Redis。
+
 **Windows 本地使用：双击 [启动云盘.cmd](启动云盘.cmd)**，首次按提示创建管理员。自动完成依赖、构建和 Nginx 启动，打开 `http://127.0.0.1:7311`。停止时双击 [停止云盘.cmd](停止云盘.cmd)。详见 [Windows 一键启动说明](docs/13-windows-local.md)。
 
 下面是手动开发模式：
