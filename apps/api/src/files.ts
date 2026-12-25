@@ -4,7 +4,8 @@ import type {AppContext,Principal} from './context.js';
 import {fail,objectBody,revisionValue,send,textValue} from './http.js';
 import {assertParent,assertPathLength,assertNodeUnlocked,authorizeNode,nodePath,subtreeSuffixBytes,validateName} from './files/shared.js';
 import {actorPayload,queueJob,registerJobHandler,validateJobActor} from './jobs.js';
-import {sendBlob} from './downloads.js';
+import {sendWorkspaceNode} from './workspaces/downloads.js';
+import {fileDownloadUrl} from './workspaces/policy.js';
 import {assertNodeWorkspace,assertSameWorkspace,getWorkspace,isWorkspaceRoot,nodeWorkspaceId,workspaceIdValue} from './workspaces/shared.js';
 
 type NodeRow={id:string;parent_id:string|null;workspace_id:string;kind:'file'|'folder';name:string;blob_sha256:string|null;revision:number;created_at:number;updated_at:number;deleted_at:number|null;trash_group:string|null;size_bytes:number|null;referenced:number};
@@ -18,7 +19,7 @@ function nodeDtos(ctx:AppContext,actor:Principal,rows:NodeRow[]):Record<string,u
     if(actor.kind==='token'&&!actor.prefixes.some(prefix=>asset.object_key.startsWith(prefix)))continue;
     if(!urls.has(asset.node_id))urls.set(asset.node_id,`${ctx.config.downloadOrigin}/${asset.object_key}`);
   }
-  return rows.map(row=>({...nodeDto(row),...(isWorkspaceRoot(ctx,row.id)?{name:getWorkspace(ctx,row.workspace_id).name,parentId:null}:{}),publicUrl:urls.get(row.id)??null}));
+  return rows.map(row=>{const workspace=getWorkspace(ctx,row.workspace_id);return {...nodeDto(row),...(isWorkspaceRoot(ctx,row.id)?{name:workspace.name,parentId:null}:{}),publicUrl:urls.get(row.id)??null,downloadUrl:row.kind==='file'?fileDownloadUrl(ctx,workspace,row.id):null,downloadRequiresToken:workspace.visibility==='private'};});
 }
 function getNode(ctx:AppContext,id:string,deleted=false):NodeRow {
   const row=ctx.db.prepare(`${selectNode} WHERE n.id=? ${deleted?'':'AND n.deleted_at IS NULL'}`).get(id) as NodeRow|undefined;
@@ -90,7 +91,7 @@ export async function registerFiles(app:FastifyInstance,ctx:AppContext):Promise<
       assertPathLength(ctx,parentId,name,subtreeSuffixBytes(ctx,node.id));
       const result=ctx.db.prepare('UPDATE nodes SET name=?,name_key=?,parent_id=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? AND deleted_at IS NULL').run(name,nameKey,parentId,Date.now(),node.id,node.revision);
       if(!result.changes)fail(409,'REVISION_CONFLICT','文件已被修改');
-    }).immediate();ctx.audit(actor,'file.update','node',node.id,request.id);return send(request,reply,nodeDto(getNode(ctx,node.id)));
+    }).immediate();ctx.audit(actor,'file.update','node',node.id,request.id);return send(request,reply,nodeDtos(ctx,actor,[getNode(ctx,node.id)])[0]);
   });
   app.delete<{Params:{id:string}}>('/api/v1/files/:id',async(request,reply)=>{
     const {actor,node}=mutation(ctx,request,request.params.id,'file:delete');
@@ -99,7 +100,7 @@ export async function registerFiles(app:FastifyInstance,ctx:AppContext):Promise<
     trashTree(node.id,node.revision);ctx.audit(actor,'file.trash','node',node.id,request.id);return send(request,reply,{id:node.id});
   });
   app.get<{Params:{id:string}}>('/api/v1/files/:id',async(request,reply)=>{const actor=ctx.auth(request,'file:read');const node=getNode(ctx,request.params.id);authorizeNode(ctx,actor,node.id);return send(request,reply,nodeDtos(ctx,actor,[node])[0]);});
-  app.route<{Params:{id:string}}>({method:['GET','HEAD'],url:'/api/v1/files/:id/content',handler:async(request,reply)=>{const actor=ctx.auth(request,'file:read');const node=getNode(ctx,request.params.id);authorizeNode(ctx,actor,node.id);if(!node.blob_sha256)fail(400,'NOT_A_FILE','目录不能直接下载');return sendBlob(request,reply,ctx,node.blob_sha256,node.name,false);}});
+  app.route<{Params:{id:string}}>({method:['GET','HEAD'],url:'/api/v1/files/:id/content',handler:async(request,reply)=>sendWorkspaceNode(ctx,request.params.id,request,reply)});
   app.get('/api/v1/trash',async(request,reply)=>{const actor=ctx.auth(request,'file:read');const query=objectBody(request.query);const workspace=getWorkspace(ctx,workspaceIdValue(query.workspaceId));if(actor.kind==='token'&&workspace.id!=='default')fail(403,'FORBIDDEN','现有文件令牌只允许访问默认空间');const rows=ctx.db.prepare(`${selectNode} WHERE n.workspace_id=? AND n.deleted_at IS NOT NULL AND n.id=n.trash_group ORDER BY n.deleted_at DESC,n.id LIMIT 200`).all(workspace.id) as NodeRow[];return send(request,reply,{workspaceId:workspace.id,items:rows.filter(row=>actor.kind==='user'||actor.prefixes.some(prefix=>`${nodePath(ctx,row.id)}/`.startsWith(prefix))).map(row=>({...nodeDto(row),originalPath:nodePath(ctx,row.id),expiresAt:new Date(row.deleted_at!+ctx.config.trashRetentionDays*86400000).toISOString()}))});});
   app.post<{Params:{id:string}}>('/api/v1/trash/:id/restore',async(request,reply)=>{
     const actor=ctx.auth(request,'file:write');const node=getNode(ctx,request.params.id,true);authorizeNode(ctx,actor,node.id);assertNodeUnlocked(ctx,node.id,true);if(!node.deleted_at||node.id!==node.trash_group)fail(409,'INVALID_REQUEST','请选择回收站分组');
@@ -108,7 +109,7 @@ export async function registerFiles(app:FastifyInstance,ctx:AppContext):Promise<
       if(group.some(row=>row.id===parentId))fail(409,'INVALID_PARENT','不能恢复到自身子目录');
       ctx.db.prepare('UPDATE nodes SET parent_id=?,name=?,name_key=? WHERE id=?').run(parentId,name,nameKey,node.id);
       ctx.db.prepare('UPDATE nodes SET deleted_at=NULL,trash_group=NULL,revision=revision+1,updated_at=? WHERE trash_group=?').run(Date.now(),node.id);
-    }).immediate();ctx.audit(actor,'file.restore','node',node.id,request.id);return send(request,reply,nodeDto(getNode(ctx,node.id)));
+    }).immediate();ctx.audit(actor,'file.restore','node',node.id,request.id);return send(request,reply,nodeDtos(ctx,actor,[getNode(ctx,node.id)])[0]);
   });
   app.delete<{Params:{id:string}}>('/api/v1/trash/:id',async(request,reply)=>{
     const actor=ctx.auth(request,'admin');const node=getNode(ctx,request.params.id,true);if(!node.deleted_at||node.id!==node.trash_group)fail(409,'INVALID_REQUEST','请选择已删除分组');

@@ -38,8 +38,9 @@ export function parseLogLine(line: string, source: 'admin' | 'download'): LogVal
   if (!['GET', 'HEAD'].includes(value.method)) return null;
   const file = source === 'admin' ? /^\/api\/v1\/files\/([^/?]+)\/content$/.exec(value.path) : null;
   const artifact = /^\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(exe|zip|dmg|blockmap)$/.test(value.path);
+  const workspaceFile = /^\/d\/[^/?\u0000-\u001f]+\/(?:[^/?\u0000-\u001f]+\/)*[^/?\u0000-\u001f]+$/.test(value.path);
   if (source === 'admin' && !file) return null;
-  if (source === 'download' && !artifact) return null;
+  if (source === 'download' && !artifact && !workspaceFile) return null;
   return {
     hour: `${date.toISOString().slice(0, 13)}:00:00.000Z`, origin: value.origin,
     objectKey: file ? `private:${file[1]}` : value.path.slice(1), method: value.method,

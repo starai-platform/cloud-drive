@@ -12,7 +12,8 @@ export async function registerSettings(app:FastifyInstance,ctx:AppContext):Promi
     maxConcurrency:ctx.config.uploadPartConcurrency,globalConcurrency:ctx.config.uploadGlobalConcurrency,
     uploadPartBytes:ctx.config.uploadPartBytes,uploadPartConcurrency:ctx.config.uploadPartConcurrency,uploadGlobalConcurrency:ctx.config.uploadGlobalConcurrency,
     artifactEditions:ctx.config.artifactEditions,artifactPlatforms:ctx.config.artifactPlatforms,downloadOrigin:ctx.config.downloadOrigin,
-    trashRetentionDays:ctx.config.trashRetentionDays
+    trashRetentionDays:ctx.config.trashRetentionDays,
+    clientIpStatus:request.headers['x-cloud-drive-client-ip-status']==='unverified-proxy'?'unverified-proxy':'direct'
   });});
   app.get('/api/v1/settings',async(request,reply)=>{ctx.auth(request,'admin');const row=ctx.db.prepare("SELECT revision FROM settings WHERE key='runtime'").get() as {revision:number}|undefined;return send(request,reply,{revision:row?.revision??1,values:{minFreeDiskBytes:ctx.config.minFreeDiskBytes,minFreeDiskPercent:ctx.config.minFreeDiskPercent,trashRetentionDays:ctx.config.trashRetentionDays,monthlyTransferBudgetBytes:ctx.config.monthlyTransferBudgetBytes},adminOrigin:ctx.config.adminOrigin,downloadOrigin:ctx.config.downloadOrigin,backupLocalDir:ctx.config.backupLocalDir});});
   app.put('/api/v1/settings',async(request,reply)=>{

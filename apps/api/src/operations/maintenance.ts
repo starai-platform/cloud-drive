@@ -90,6 +90,7 @@ export async function runMaintenance(ctx: AppContext, jobId: string = randomUUID
     aggregateCutoff.setUTCMonth(aggregateCutoff.getUTCMonth() - 13);
     const lifecycle = ctx.db.transaction(() => ({
       sessions: ctx.db.prepare('DELETE FROM sessions WHERE expires_at<=? OR created_at<=?').run(now, now - 7 * day).changes,
+      downloadTokens:ctx.db.prepare('DELETE FROM workspace_download_tokens WHERE expires_at<? OR revoked_at<?').run(now-30*day,now-30*day).changes,
       idempotency: ctx.db.prepare('DELETE FROM idempotency_records WHERE expires_at<=?').run(now).changes,
       verificationLabels: ctx.db.prepare("DELETE FROM settings WHERE key LIKE 'verification:%' AND json_extract(value_json,'$.expiresAt')<=?").run(now).changes,
       audit: ctx.db.prepare('DELETE FROM audit_events WHERE created_at<?').run(now - ctx.config.auditRetentionDays * day).changes,

@@ -5,6 +5,7 @@
 | 目标 | 文档 |
 | --- | --- |
 | 本地使用与上传 | [运行命令](12-implementation.md)、[Windows 启停](13-windows-local.md)、[批量上传和 URL](14-file-experience.md)、[多个空间](15-workspaces.md) |
+| 下载与访问限制 | [公开/私有空间、友好 URL、下载令牌、限速和 IP 黑名单](17-workspace-downloads.md) |
 | 理解功能与页面 | [产品需求](02-product-requirements.md)、[Web 管理界面](06-web-management.md) |
 | 开发与接口 | [架构](03-architecture.md)、[数据模型](04-data-model.md)、[API 契约](05-api-contract.md)、[开发与验收](10-development-and-acceptance.md) |
 | 单域名部署 | [Ubuntu 24.04 / aaPanel 单域名完整步骤](16-aapanel-single-domain.md) |

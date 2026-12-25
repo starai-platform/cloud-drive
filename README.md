@@ -1,6 +1,6 @@
 # Cloud Drive
 
-面向 DYU 更新制品和团队私有文件的独立管理站：Vue 3 + TypeScript、Fastify、SQLite、本地不可变存储、Nginx 下载分发。目标部署环境为 Ubuntu 24.04 + aaPanel。
+面向 DYU 更新制品和团队文件的独立管理站：Vue 3 + TypeScript、Fastify、SQLite、本地不可变存储、Nginx 下载分发。目标部署环境为 Ubuntu 24.04 + aaPanel。
 
 **已完成可运行的本地开发版本；生产上线仍须通过服务器、真实客户端与迁移验收。** 本项目独立于 dyuapp 和客户端仓库，不自动发布版本或切换线上下载域名。
 
@@ -30,13 +30,16 @@ npm run dev
 ## 已实施功能
 
 - 账号会话、CSRF、角色、用户管理、只显示一次的服务令牌与即时撤销。
-- 多个命名空间、空间切换与改名、团队目录、搜索分页、私有下载授权、分组回收与恢复。
+- 多个命名空间、空间切换与改名、团队目录、搜索分页、分组回收与恢复。
+- 空间默认私有；公开文件匿名直下，私有文件使用限时下载令牌，提供友好 URL、每连接限速和 IPv4/IPv6/CIDR 黑名单。
 - 流式分片上传、摘要校验、暂停/取消、IndexedDB 续传、持久化合并任务和重启恢复。
 - 固定公开制品 key、原始 Bearer PUT、批次校验、引用保护、退役墓碑和同内容恢复。
 - Nginx 已发字节增量统计、日志轮转水位、审计、磁盘状态、SQLite 在线备份和独立恢复。
 - 生命周期维护、磁盘孤儿登记、GC 计划及宽限期后重新校验执行。
 
 公开 key 永久绑定原始内容，不能覆盖。网盘“文件就绪”不等于 dyuapp“版本发布”。
+
+普通文件地址为下载来源上的 `/d/<空间slug>/<目录>/<文件名>`。私有文件令牌默认 24 小时，空间令牌默认 7 天，最长 30 天；限速默认 `0`，黑名单默认空。空间改为私有不会撤销原有公开制品 URL。使用方法与 Cloudflare 回源尚未认证时的 IP 限制说明见 [空间下载与访问限制](docs/17-workspace-downloads.md)。升级时须显式运行 `npm run db:migrate`，再按部署流程构建和重启。
 
 ## 验证
 
@@ -71,6 +74,7 @@ npm run check:repo
 | [14 上传和 URL 体验](docs/14-file-experience.md) | 多选/拖拽、目录上传、自动刷新和地址复制 |
 | [15 多空间](docs/15-workspaces.md) | 新建、改名、切换和空间地址 |
 | [16 单域名部署](docs/16-aapanel-single-domain.md) | 一个 HTTPS 站点提供管理、API 和下载 |
+| [17 空间下载与访问限制](docs/17-workspace-downloads.md) | 公开/私有、友好 URL、限时令牌、限速和 IP 黑名单 |
 | [GitHub 提交与协作](CONTRIBUTING.md) | 提交范围、排除规则、提交前检查 |
 
 源码：`apps/api`、`apps/web`、`packages/contracts`；正式迁移：`database/migrations`；部署模板：`deploy`；测试：`tests`。

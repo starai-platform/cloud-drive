@@ -4,6 +4,8 @@
 
 管理 API：`https://drive.example.com/api/v1`。公开制品协议：`https://download.example.com/<objectKey>`。API 返回 UTF-8 JSON；文件请求返回二进制。后端只监听 `127.0.0.1:7310`。
 
+普通空间文件使用 `https://download.example.com/d/<slug>/<相对目录>/<文件名>`。管理 API 仍需团队账号权限；公开空间的具体文件可匿名下载，私有空间的友好 URL 需要专用下载令牌。所有空间文件默认私有，升级已有空间不会自动公开。
+
 上述为双域名示例。单域名部署可将公开来源设为相同的 `https://drive.example.com`，公开路径仍为 `/<objectKey>`，不添加额外下载前缀。生产始终要求 HTTPS 和 Secure Cookie。
 
 成功：`{"ok":true,"data":{},"requestId":"uuid"}`。错误：`{"ok":false,"error":{"code":"NAME_CONFLICT","message":"目标目录已有同名文件","retryable":false},"requestId":"uuid"}`。不得返回堆栈、物理路径、数据库 SQL 或凭据。
@@ -27,15 +29,18 @@ Bearer 令牌至少 32 随机 bytes，数据库只保存摘要、可展示前缀
 | GET `/auth/me` | 会话 | 用户、角色、csrfToken |
 | PUT `/auth/password` | 会话 + 当前密码 | 更新密码，撤销其他会话 |
 | GET `/capabilities` | 登录 | 文件上限、块大小、并发、允许制品路径 |
-| GET `/workspaces` | 会话 | 空间列表及 name、rootId、revision |
-| POST `/workspaces` | admin / maintainer + CSRF | 创建命名空间，201 |
-| PATCH `/workspaces/:id` | admin / maintainer + CSRF | 修改 name，要求 expectedRevision |
+| GET `/workspaces` | 会话 | 空间列表、根节点和下载策略 |
+| POST `/workspaces` | admin / maintainer + CSRF | 创建空间，可设置 visibility、slug、限速和 IP 黑名单，201 |
+| PATCH `/workspaces/:id` | admin / maintainer + CSRF | 修改空间设置，要求 expectedRevision |
+| POST `/workspaces/:id/download-tokens` | 会话 + CSRF | 创建文件级或空间级下载令牌，明文只返回一次，201 |
+| GET `/workspaces/:id/download-tokens` | 会话 | 下载令牌列表，viewer 仅自己创建的记录 |
+| DELETE `/workspaces/:id/download-tokens/:tokenId` | 会话 + CSRF | 撤销，viewer 仅自己的令牌，204 |
 | GET `/files?parentId=root&cursor=...` | file:read | 文件夹/文件分页 |
 | GET `/files/search?q=...&cursor=...` | file:read | 限制在团队空间内搜索 |
 | POST `/folders` | file:write | 建目录，201 |
 | PATCH `/files/:id` | file:write | name / parentId / expectedRevision |
 | DELETE `/files/:id` | file:delete | 普通文件入回收站；大目录 202 job |
-| GET `/files/:id/content`、HEAD | file:read | 授权后交给 Nginx |
+| GET `/files/:id/content`、HEAD | 公开空间匿名；私有需凭据 | 兼容登录/Bearer/下载令牌，应用空间 IP 和限速策略后交给 Nginx |
 | GET `/trash` | file:read | 已删除分组 |
 | POST `/trash/:id/restore` | file:write | 恢复，处理冲突后完成 |
 | DELETE `/trash/:id` | admin | 永久清理，受引用保护 |
@@ -62,13 +67,19 @@ Bearer 令牌至少 32 随机 bytes，数据库只保存摘要、可展示前缀
 
 表中 scope 是能力名；用户角色映射为 scope，服务令牌只拿明确授予的 scope。`users...` 正式实现需细化为 GET `/users`、POST `/users`、PATCH `/users/:id`；不提供删除最后一个 admin 的操作。
 
-`GET /workspaces` 返回 `items`，每项包含 `id`、`name`、`rootId`、`revision`、`createdAt`、`updatedAt`。空间名称使用与目录相同的 NFC 和大小写去重规则；重名返回 409。创建请求为 `{"name":"项目资料"}`，改名请求为 `{"name":"交付资料","expectedRevision":1}`。
+`GET /workspaces` 返回 `items`，每项包含 `id`、`name`、`rootId`、`revision`、`createdAt`、`updatedAt`、`visibility`、`slug`、`downloadRateLimit`、`blockedIps`、`policyVersion` 和 `downloadBaseUrl`。空间名称先 trim，再使用 NFC 和大小写去重规则；重名返回 409。
+
+创建示例：`{"name":"项目资料","visibility":"private","slug":"project-files","downloadRateLimit":0,"blockedIps":[]}`。除 name 外均可省略：visibility 默认 private，slug 根据名称生成，downloadRateLimit 默认 0，blockedIps 默认空数组。PATCH 接受相同设置字段及必须的 `expectedRevision`，例如 `{"visibility":"public","expectedRevision":1}`。只修改 name 时保留原 slug；slug 唯一且按 URL 单段规则校验，主动修改后旧地址不重定向。
+
+`downloadRateLimit` 为每个下载请求/连接的 bytes/s，0 表示不限速，不是空间合计带宽。`blockedIps` 接受合法 IPv4、IPv6 或 CIDR，最多 200 条。visibility 切换在同一事务递增独立的 policyVersion 并撤销旧下载令牌；再次切换回来不会使旧令牌恢复。
 
 文件列表、搜索和回收站接受 `workspaceId`；未传时兼容默认空间 `default`。文件写入和上传使用所选空间的实际 `rootId` / `parentId`，服务端检查节点归属，拒绝跨空间移动和恢复。旧服务令牌的文件路径授权限定在默认空间，公开制品保持全局路径规则。
 
 ## 3. 分片上传详细流程
 
 文件列表与单文件详情返回可选 `publicUrl`。只有该 node 显式绑定、内容匹配且状态为 ready 的公开制品才返回公开下载地址；普通文件和 retired 映射返回 null。不会仅凭 blob 去重关系公开另一个私有 node 的 URL；服务令牌仍受路径前缀限制。
+
+普通文件另外返回 `downloadUrl` 和 `downloadRequiresToken`。downloadUrl 是当前友好 URL，不含令牌；downloadRequiresToken 表示通过该地址下载是否需要专用下载令牌。普通文件界面的复制地址操作使用这组字段，publicUrl 保留用于独立制品业务。
 
 创建请求：
 
@@ -116,6 +127,24 @@ complete 只入队，不阻塞整个合并过程。响应 202 `{"jobId":"uuid","
 
 ## 5. 下载响应
 
+本节表格的固定 ready/retired key 指公开制品协议。普通空间文件提供 GET/HEAD `/d/:slug/*`：逐段只解码一次、按空间内存活节点查找，不提供匿名目录列表；中文和空格必须按每个段进行 URL 编码，不把编码斜杠作为目录分隔符。
+
+公开空间无需 Cookie、Referer 或令牌即可下载具体文件；私有空间要求专用下载令牌，通过查询参数 `token` 或 `Authorization: Bearer` 二选一，浏览器登录 Cookie 本身不能授权新的 `/d/` 私有路径。旧 `/api/v1/files/:id/content` 在私有空间继续兼容团队登录和原文件服务令牌，并支持专用下载令牌。新旧入口执行相同 IP/限速策略。
+
+空间下载均返回 `Cache-Control: private, no-store`、附件 disposition 和 nosniff，`X-Accel-Limit-Rate` 为配置的每连接 bytes/s，0 表示不限。Nginx 发送实际字节并处理 HEAD、Range 和条件请求；不得让静态目录绕过授权和访问限制。空间变为私有不会撤销原 `/<objectKey>` 公开制品，也不会触发制品退役或 GC。
+
+专用下载令牌创建示例：
+
+```json
+{"label":"交付给测试人员","nodeId":"<文件ID>","expiresInSeconds":86400}
+```
+
+POST `/workspaces/:id/download-tokens` 返回 `{"id":"<令牌ID>","token":"<仅本次显示的下载令牌>","expiresAt":"<ISO时间>","url":"https://download.example.com/d/project-files/client.zip?token=<下载令牌>"}`。示例均为占位符。nodeId 指定单个文件，默认有效 24 小时；省略时为整个空间范围，默认 7 天。有效期允许 60 秒至 30 天。viewer 只能创建自己可读的指定文件令牌，admin/maintainer 可以创建空间令牌。空间令牌返回根前缀及 token，具体文件需拼接相对路径；根地址不提供目录浏览。
+
+GET 下载令牌列表只返回 id、label、nodeId、ownerId、createdAt、expiresAt、revokedAt 和 active，不返回明文或摘要。只读账号只能管理自己的记录，写入角色可以管理空间内全部下载令牌。下载逐次检查 token 范围、到期/撤销、账号停用/auth_version 和空间 policyVersion；完整链接和原始凭据不进入审计或访问日志。令牌撤销、可见性切换和备份恢复均使旧凭据失效；已开始的 Nginx 响应可能继续完成。
+
+IP 黑名单按可信的 request.ip 匹配。普通 Cloudflare 共享代理尚未完成本站专属 mTLS 或等价回源认证时，代理入口标记 `unverified-proxy`；黑名单非空的下载返回 503 `CLIENT_IP_UNVERIFIED`，空黑名单仍正常下载。应用不通过信任任意原始 XFF/CF 请求头来绕过该状态。命中已确认的 IP 黑名单返回 403 `IP_BLOCKED`。
+
 | 请求 | 必须行为 |
 | --- | --- |
 | GET ready key | 200、正确完整 Content-Length、原 bytes |
@@ -146,6 +175,8 @@ Web 的“本地校验”不产生公网回读；“公开校验”会消耗出�
 通用：`UNAUTHENTICATED` 401、`FORBIDDEN` 403、`NOT_FOUND` 404、`REVISION_CONFLICT` 409、`RATE_LIMITED` 429、`INSUFFICIENT_STORAGE` 507、`STORAGE_UNAVAILABLE` 503。
 
 文件：`INVALID_NAME` 400、`NAME_CONFLICT` 409、`INVALID_PARENT` 409、`FILE_REFERENCED` 409、`KEY_RETIRED` 410、`KEY_EXISTS` 412、`PRECONDITION_REQUIRED` 428。
+
+空间下载：`DOWNLOAD_TOKEN_REQUIRED` 401、`DOWNLOAD_TOKEN_INVALID` 401、`AMBIGUOUS_CREDENTIALS` 400、`IP_BLOCKED` 403、`CLIENT_IP_UNVERIFIED` 503、`INVALID_SLUG` 400、`INVALID_IP_RULE` 400、`INVALID_RATE_LIMIT` 400。代理 IP 未验证属于部署状态，需要修正回源配置，不应无限重试下载。
 
 上传：`UPLOAD_EXPIRED` 410、`PART_CONFLICT` 409、`SIZE_MISMATCH` 422、`HASH_MISMATCH` 422、`UPLOAD_TOO_LARGE` 413、`UPLOAD_BUSY` 409。
 

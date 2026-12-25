@@ -94,8 +94,9 @@ describe('Nginx actual-byte collector', () => {
     await writeFile(ctx.config.logSourceDownload, `${logLine(200, 5)}\n`);
     await collectLogs(ctx);
     await rename(ctx.config.logSourceDownload, `${ctx.config.logSourceDownload}.gone`);
-    await rm(`${ctx.config.logSourceDownload}.gone`);
+    // Keep the old inode allocated until the replacement exists on Linux.
     await writeFile(ctx.config.logSourceDownload, `${logLine(206, 2)}\n`);
+    await rm(`${ctx.config.logSourceDownload}.gone`);
     await collectLogs(ctx);
     expect(collectorHealth(ctx).warnings.join()).toContain('统计缺口');
   });

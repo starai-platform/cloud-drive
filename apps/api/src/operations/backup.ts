@@ -186,6 +186,7 @@ export async function restoreBackup(directory: string, target: string): Promise<
     restored.transaction(() => {
       restored.prepare('DELETE FROM sessions').run();
       restored.prepare('UPDATE api_tokens SET revoked_at=? WHERE revoked_at IS NULL').run(Date.now());
+      if(restored.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_download_tokens'").get())restored.prepare('UPDATE workspace_download_tokens SET revoked_at=? WHERE revoked_at IS NULL').run(Date.now());
       restored.prepare("UPDATE upload_sessions SET state='cancelled',reserved_bytes=0,updated_at=? WHERE state NOT IN ('completed','cancelled','expired','failed')").run(Date.now());
       restored.prepare("DELETE FROM upload_parts WHERE session_id IN (SELECT id FROM upload_sessions WHERE state<>'completed')").run();
       restored.prepare("UPDATE jobs SET state='cancelled',lease_until=NULL,error_code='RESTORED_SNAPSHOT',updated_at=? WHERE state IN ('queued','running')").run(Date.now());

@@ -5,6 +5,7 @@ import type { AppContext } from './context.js';
 import { fail } from './http.js';
 import { blobKey, blobPath } from './storage.js';
 import { validateObjectKey } from './artifacts.js';
+import { registerWorkspaceDownloads } from './workspaces/downloads.js';
 
 export async function sendBlob(request: FastifyRequest, reply: FastifyReply, ctx: AppContext, sha256: string, filename: string, isPublic: boolean): Promise<FastifyReply> {
   const blob = ctx.db.prepare('SELECT size_bytes,state FROM blobs WHERE sha256=?').get(sha256) as { size_bytes: number; state: string } | undefined;
@@ -19,6 +20,7 @@ export async function sendBlob(request: FastifyRequest, reply: FastifyReply, ctx
 }
 
 export async function registerDownloads(app: FastifyInstance, ctx: AppContext): Promise<void> {
+  await registerWorkspaceDownloads(app,ctx);
   app.route({ method: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], url: '/_blob/*', handler: async () => fail(404, 'NOT_FOUND', '资源不存在') });
   app.get<{ Params: { '*': string } }>('/*', async (request, reply) => {
     if (request.url.startsWith('/api/v1/')) fail(404, 'NOT_FOUND', '资源不存在');

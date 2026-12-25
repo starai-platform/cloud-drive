@@ -1,7 +1,8 @@
 import type { AppContext } from '../context.js';
 import { fail } from '../http.js';
 
-export interface WorkspaceRow { id: string; name: string; root_id: string; revision: number; created_at: number; updated_at: number }
+export interface WorkspaceRow { id: string; name: string; root_id: string; revision: number; created_at: number; updated_at: number;
+  visibility:'public'|'private';slug:string;download_rate_limit:number;blocked_ips_json:string;policy_version:number }
 
 export function workspaceIdValue(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -11,7 +12,7 @@ export function workspaceIdValue(value: unknown): string | undefined {
 
 export function getWorkspace(ctx: AppContext, id = 'default'): WorkspaceRow {
   workspaceIdValue(id);
-  const row = ctx.db.prepare('SELECT id,name,root_id,revision,created_at,updated_at FROM workspaces WHERE id=?').get(id) as WorkspaceRow | undefined;
+  const row = ctx.db.prepare('SELECT * FROM workspaces WHERE id=?').get(id) as WorkspaceRow | undefined;
   if (!row) fail(404, 'WORKSPACE_NOT_FOUND', '空间不存在');
   return row;
 }

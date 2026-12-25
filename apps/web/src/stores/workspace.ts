@@ -3,7 +3,7 @@ import { defineStore } from 'pinia';
 import type { LocationQueryRaw, RouteLocationRaw } from 'vue-router';
 import { useSession } from './session';
 import { json } from '../api';
-import type { Capabilities, Workspace } from '../types';
+import type { Capabilities, Workspace, WorkspacePolicy } from '../types';
 
 export const isWorkspacePath = (path: string): boolean => path === '/' || /^\/(files|trash|transfers)(\/|$)/.test(path);
 
@@ -43,8 +43,8 @@ export const useWorkspace = defineStore('workspace', () => {
     pending = request;
     try { await request; } finally { if (pending === request) pending = undefined; }
   }
-  async function create(name: string): Promise<Workspace> {
-    const created = await session.api<Workspace>('/workspaces', { method: 'POST', body: json({ name }) });
+  async function create(name: string, policy: Partial<WorkspacePolicy> = {}): Promise<Workspace> {
+    const created = await session.api<Workspace>('/workspaces', { method: 'POST', body: json({ name, ...policy }) });
     items.value = [...items.value, created];
     return created;
   }
@@ -52,6 +52,10 @@ export const useWorkspace = defineStore('workspace', () => {
     const updated = await session.api<Workspace>(`/workspaces/${encodeURIComponent(id)}`, { method: 'PATCH', body: json({ name, expectedRevision }) });
     items.value = items.value.map(item => item.id === id ? updated : item);
   }
+  async function updatePolicy(id: string, policy: WorkspacePolicy, expectedRevision: number): Promise<void> {
+    const updated = await session.api<Workspace>(`/workspaces/${encodeURIComponent(id)}`, { method: 'PATCH', body: json({ ...policy, expectedRevision }) });
+    items.value = items.value.map(item => item.id === id ? updated : item);
+  }
   watch(() => session.current?.user.id, () => { capabilities.value = undefined; items.value = []; selectedId.value = ''; loadedFor = undefined; pending = undefined; });
-  return { capabilities, items, selectedId, current, rootId, spaceUrl, downloadUrl, select, link, fileLink, fileUrl, load, create, rename };
+  return { capabilities, items, selectedId, current, rootId, spaceUrl, downloadUrl, select, link, fileLink, fileUrl, load, create, rename, updatePolicy };
 });

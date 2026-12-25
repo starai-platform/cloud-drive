@@ -120,6 +120,7 @@ async function nginxConfig(settings) {
     const body = (await load(`${name}.server.inc`))
       .replace('include /www/wwwroot/cloud-drive/deploy/nginx/blob-internal.inc;', blob)
       .replaceAll('include /www/wwwroot/cloud-drive/deploy/nginx/proxy-common.inc;', proxy)
+      .replaceAll('error_log /dev/null;', 'error_log nul;')
       .replaceAll('http://127.0.0.1:7310', `http://127.0.0.1:${settings.port}`)
       .replace('root /www/wwwroot/cloud-drive/apps/web/dist;', `root ${nginxQuoted(path.join(root, 'apps/web/dist'))};`)
       .replace(`/www/wwwlogs/cloud-drive/${name}.access.log`, nginxQuoted(path.join(runtime, `logs/${name}.access.log`)))

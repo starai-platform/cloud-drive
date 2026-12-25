@@ -51,5 +51,6 @@ test('artifact manifest uploads original bytes and local verification keeps the 
   const assets=await(await page.request.get('/api/v1/artifacts/assets')).json();const asset=assets.data.items.find((item:{objectKey:string})=>item.objectKey==='general/win/ui-e2e.zip');
   const node=await(await page.request.get(`/api/v1/files/${asset.nodeId}`)).json();const caps=await(await page.request.get('/api/v1/capabilities')).json();
   const publicUrl=`${caps.data.downloadOrigin}/general/win/ui-e2e.zip`;expect(node.data.publicUrl).toBe(publicUrl);
-  await page.goto(`/files/${node.data.parentId}`);const row=page.getByRole('row').filter({has:page.getByRole('button',{name:'ui-e2e.zip',exact:true})});await expect(row).toContainText('公开下载');await expect(row.getByRole('button',{name:'复制ui-e2e.zip 的URL',exact:true})).toHaveAttribute('title',publicUrl);
+  await page.goto(`/files/${node.data.parentId}`);const row=page.getByRole('row').filter({has:page.getByRole('button',{name:'ui-e2e.zip',exact:true})});await expect(row).toContainText('私有文件');await expect(row.getByRole('button',{name:'复制ui-e2e.zip 的URL',exact:true})).toHaveAttribute('title',node.data.downloadUrl);
+  await row.getByRole('button',{name:'ui-e2e.zip',exact:true}).click();await expect(page.getByRole('dialog',{name:'文件详情'})).toContainText('将空间设为私有不会撤回原制品 URL');
 });

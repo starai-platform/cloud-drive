@@ -1,10 +1,14 @@
 export type Role = 'admin' | 'maintainer' | 'viewer';
-export interface Workspace { id: string; name: string; rootId: string; revision: number; createdAt: string; updatedAt: string }
+export interface Workspace { id: string; name: string; rootId: string; revision: number; createdAt: string; updatedAt: string; visibility: 'public' | 'private'; slug: string; downloadRateLimit: number; blockedIps: string[]; downloadBaseUrl: string }
+export type WorkspacePolicy = Pick<Workspace, 'visibility' | 'slug' | 'downloadRateLimit' | 'blockedIps'>;
+export interface DownloadToken { id: string; label: string; nodeId: string | null; createdAt: string; expiresAt: string; revokedAt: string | null; ownerId: string; active: boolean }
+export interface DownloadLink { url: string; expiresAt?: string }
+export interface CreatedDownloadToken extends DownloadLink { id: string; token: string; expiresAt: string }
 export interface User { id: string; username: string; role: Role; disabledAt?: string | null; createdAt?: string }
 export interface Session { user: User; csrfToken: string }
-export interface FileNode { id: string; workspaceId?: string; parentId: string | null; kind: 'file' | 'folder'; name: string; size: number | null; sha256?: string | null; revision: number; updatedAt: string; createdAt?: string; createdBy?: string; deletedAt?: string | null; trashGroup?: string; referenced?: boolean; publicUrl?: string | null }
+export interface FileNode { id: string; workspaceId?: string; parentId: string | null; kind: 'file' | 'folder'; name: string; size: number | null; sha256?: string | null; revision: number; updatedAt: string; createdAt?: string; createdBy?: string; deletedAt?: string | null; trashGroup?: string; referenced?: boolean; publicUrl?: string | null; downloadUrl?: string | null; downloadRequiresToken?: boolean }
 export interface FileList { items: FileNode[]; nextCursor?: string | null; breadcrumbs?: { id: string; name: string }[] }
-export interface Capabilities { maxUploadBytes: number; rawArtifactMaxBytes: number; chunkSize: number; maxConcurrency: number; globalConcurrency: number; artifactEditions: string[]; artifactPlatforms: string[]; downloadOrigin: string; trashRetentionDays: number }
+export interface Capabilities { maxUploadBytes: number; rawArtifactMaxBytes: number; chunkSize: number; maxConcurrency: number; globalConcurrency: number; artifactEditions: string[]; artifactPlatforms: string[]; downloadOrigin: string; trashRetentionDays: number; clientIpStatus?: 'direct' | 'unverified-proxy' }
 export interface ReceivedPart { index: number; partIndex?: number; sha256: string; size?: number }
 export interface UploadSession { id: string; state?: string; chunkSize: number; partCount: number; maxConcurrency: number; expiresAt: string; receivedParts: ReceivedPart[]; receipt?: UploadReceipt }
 export interface UploadReceipt { nodeId?: string; assetId?: string; size: number; sha256: string; publicUrl?: string }

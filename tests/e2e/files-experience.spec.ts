@@ -39,11 +39,17 @@ test('space addresses, parallel multiple selection, automatic refresh and URL co
   const listing = await (await page.request.get('/api/v1/files?parentId=root&limit=200')).json();
   const fixture = fixtures[0]!; const node = listing.data.items.find((item: { name: string }) => item.name === fixture.name);
   expect(node.sha256).toBe(createHash('sha256').update(fixture.buffer).digest('hex'));
-  const url = `http://127.0.0.1:6173/api/v1/files/${node.id}/content`;
+  const url = node.downloadUrl;
   const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: fixture.name, exact: true }) });
   const copy = row.getByRole('button', { name: `复制${fixture.name} 的URL`, exact: true });
   await copy.hover(); await expect(copy).toHaveAttribute('title', url); await expect(row.getByRole('tooltip')).toHaveText(url);
-  await copy.click(); await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+  await copy.click();
+  await expect.poll(async () => {
+    const copied = new URL(await page.evaluate(() => navigator.clipboard.readText()));
+    return copied.origin + copied.pathname;
+  }).toBe(url);
+  expect(new URL(await page.evaluate(() => navigator.clipboard.readText())).searchParams.get('token')).toBeTruthy();
+  await expect(row).toContainText('链接到期：');
   for (const file of fixtures) await page.getByLabel(`选择 ${file.name}`, { exact: true }).check();
   await page.getByRole('button', { name: '复制所选 URL', exact: true }).click();
   await expect.poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).split('\n').length).toBe(3);

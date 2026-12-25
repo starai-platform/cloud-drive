@@ -6,6 +6,7 @@ import { useSession } from '../stores/session';
 import { useTransfers } from '../stores/transfers';
 import { useWorkspace } from '../stores/workspace';
 import { useTask } from '../composables/task';
+import { useFileLinks } from '../composables/fileLinks';
 import { waitForJob } from '../composables/jobs';
 import { json } from '../api';
 import { formatBytes, formatDate } from '../shared';
@@ -15,7 +16,7 @@ import type { FileList, FileNode } from '../types';
 import Feedback from '../components/Feedback.vue';
 import Icon from '../components/Icon.vue';
 import Modal from '../components/Modal.vue';
-import CopyUrl from '../components/CopyUrl.vue';
+import FileLink from '../components/FileLink.vue';
 import WorkspaceAddresses from '../components/WorkspaceAddresses.vue';
 import UploadSummary from '../components/UploadSummary.vue';
 defineOptions({ name: 'FilesPage' });
@@ -24,6 +25,7 @@ const router = useRouter();
 const session = useSession();
 const transfers = useTransfers();
 const workspace = useWorkspace();
+const links = useFileLinks();
 const { copy } = useClipboard({ legacy: true });
 const { busy, error, requestId, notice, run } = useTask();
 const polling = new AbortController();
@@ -50,6 +52,7 @@ const moveBreadcrumbs = computed(() => moveResult.value.breadcrumbs?.filter(item
 const allSelected = computed(() => result.value.items.length > 0 && selected.value.length === result.value.items.length);
 const folderUrl = computed(() => workspace.fileUrl(parentId.value));
 const recentUploads = computed(() => transfers.tasks.filter(task => recentUploadIds.value.includes(task.id)));
+const downloadingIds = shallowRef<string[]>([]);
 let dragDepth = 0;
 let listSequence = 0;
 let disposed = false;
@@ -172,11 +175,35 @@ async function drop(event: DragEvent): Promise<void> {
   if (adding.value) { error.value = '正在读取上一批文件，请稍候再添加'; return; }
   await addSelection(droppedFiles(event.dataTransfer));
 }
-function entryUrl(item: FileNode): string { return item.publicUrl || (item.kind === 'folder' ? workspace.fileUrl(item.id, item.workspaceId) : new URL(`/api/v1/files/${encodeURIComponent(item.id)}/content`, location.origin).href); }
 async function copySelectedUrls(): Promise<void> {
-  await run(async () => { await copy(result.value.items.filter(item => selected.value.includes(item.id)).map(entryUrl).join('\n')); notice.value = `已复制 ${selected.value.length} 个 URL；其中私有文件需要团队登录`; });
+  const items = result.value.items.filter(item => selected.value.includes(item.id));
+  await run(async () => {
+    const successes: string[] = [];
+    const failures: string[] = [];
+    let expiring = 0;
+    for (const item of items) {
+      try { const resolved = await links.resolve(item); successes.push(resolved.url); if (resolved.expiresAt) expiring += 1; }
+      catch (cause) { failures.push(`${item.name}（${errorMessage(cause)}）`); }
+    }
+    if (successes.length) await copy(successes.join('\n'));
+    notice.value = successes.length ? `已复制 ${successes.length} 个 URL${expiring ? `，其中 ${expiring} 个私有文件链接24小时后到期` : ''}。目录 URL 是需登录的管理入口。` : '';
+    if (failures.length) throw new Error(`${successes.length ? `已复制 ${successes.length} 项${expiring ? '（私有文件链接24小时后到期）' : ''}；` : ''}${failures.length} 项未复制：${failures.join('；')}`);
+  });
 }
-async function copyPrivateLink(): Promise<void> { if (editing.value) await run(async () => { await copy(entryUrl(editing.value!)); notice.value = editing.value?.publicUrl ? '公开下载 URL 已复制' : 'URL 已复制，接收方需先登录团队账号。'; }); }
+async function copyPrivateLink(): Promise<void> {
+  const item = editing.value;
+  if (!item) return;
+  await run(async () => { const result = await links.resolve(item); await copy(result.url); notice.value = result.expiresAt ? `私有文件链接已复制，24小时后到期。` : '公开下载 URL 已复制，无需登录。'; });
+}
+async function download(item: FileNode): Promise<void> {
+  if (downloadingIds.value.includes(item.id)) return;
+  downloadingIds.value = [...downloadingIds.value, item.id];
+  try {
+    const result = await links.resolve(item, 300);
+    const anchor = document.createElement('a'); anchor.href = result.url; anchor.download = item.name; anchor.rel = 'noreferrer'; anchor.click();
+  } catch (cause) { error.value = `下载未开始：${errorMessage(cause)}`; }
+  finally { downloadingIds.value = downloadingIds.value.filter(id => id !== item.id); }
+}
 function scheduleRefresh(): void {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
@@ -185,6 +212,7 @@ function scheduleRefresh(): void {
   }, 200);
 }
 watch(() => transfers.metadataVersion, scheduleRefresh);
+watch(() => workspace.current?.updatedAt, scheduleRefresh);
 onMounted(() => {
   void load();
   document.addEventListener('dragenter', dragEnter); document.addEventListener('dragover', dragOver); document.addEventListener('dragleave', dragLeave); document.addEventListener('drop', drop);
@@ -234,10 +262,10 @@ onBeforeUnmount(() => {
             <td><button class="file-name" :title="item.name" @click="openFolder(item)"><span class="file-icon" :class="{ folder: item.kind === 'folder' }"><Icon :name="item.kind" /></span><span>{{ item.name }}</span></button></td>
             <td class="nowrap muted">{{ item.kind === 'folder' ? '—' : formatBytes(item.size) }}</td>
             <td class="muted nowrap">{{ formatDate(item.updatedAt) }}</td>
-            <td class="file-url-cell"><CopyUrl :url="entryUrl(item)" :label="item.name + ' 的URL'" compact /><small>{{ item.kind === 'folder' ? '目录入口' : item.publicUrl ? '公开下载' : '需团队登录' }}</small></td>
+            <td class="file-url-cell"><FileLink :item="item" compact /></td>
             <td><RouterLink v-if="item.referenced" to="/artifacts" class="badge ready">制品引用</RouterLink><span v-else class="muted">—</span></td>
             <td><div class="row-actions">
-              <a v-if="item.kind === 'file'" :href="entryUrl(item)" class="icon-button" :aria-label="'下载 ' + item.name" title="下载"><Icon name="download" :size="17" /></a>
+              <button v-if="item.kind === 'file'" class="icon-button" :disabled="downloadingIds.includes(item.id)" :aria-label="'下载 ' + item.name" title="下载" @click="download(item)"><Icon name="download" :size="17" /></button>
               <template v-if="session.canWrite"><button :disabled="busy" class="text-link" @click="rename(item)">改名</button><button :disabled="busy" class="text-link" @click="openMove(item)">移动</button><button :disabled="busy" class="icon-button danger-text" :aria-label="'将 ' + item.name + ' 移入回收站'" title="移入回收站" @click="remove(item)"><Icon name="trash" :size="17" /></button></template>
             </div></td>
           </tr>
@@ -246,7 +274,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="!result.items.length" class="empty-state large"><Icon :name="search ? 'search' : 'folder'" :size="48" /><h3>{{ busy ? '正在读取文件…' : error ? '文件暂时无法读取' : search ? '没有找到匹配文件' : '这个目录还很安静' }}</h3><p>{{ search ? '试试其他关键词，在整个团队空间中查找。' : session.canWrite ? '多选文件，或将文件和文件夹直接拖到页面开始上传。' : '团队上传的文件会显示在这里。' }}</p></div>
     <div v-if="cursor" class="load-more"><button class="button secondary" :disabled="busy" @click="more">{{ busy ? '读取中…' : '加载更多' }}</button></div>
-    <div class="panel-foot"><Icon name="shield" :size="16" />文件 URL 保留团队访问权限；悬停查看完整地址，点击即可复制。<RouterLink :to="workspace.link('/transfers')" class="text-link">查看传输列表</RouterLink></div>
+    <div class="panel-foot"><Icon name="shield" :size="16" />公开文件直接复制；私有文件点击生成24小时链接，可在下载令牌中撤销。<RouterLink :to="workspace.link('/transfers')" class="text-link">查看传输列表</RouterLink></div>
   </section>
   <div v-if="dragging" class="page-drop-overlay" aria-live="polite"><div><Icon name="upload" :size="44" /><h2>松开鼠标，开始上传</h2><p>支持多个文件和文件夹，将上传至当前目录</p></div></div>
   <input ref="fileInput" class="visually-hidden" type="file" multiple aria-label="选择上传文件" @change="pickedFiles" />
@@ -261,8 +289,8 @@ onBeforeUnmount(() => {
     <div class="modal-actions"><button class="button secondary" :disabled="busy" @click="closeModal">取消</button><button class="button primary" :disabled="busy" @click="move">移至此文件夹</button></div>
   </Modal>
   <Modal :open="modal === 'details'" title="文件详情" @close="closeModal">
-    <div v-if="editing" class="detail-list"><label>文件名<strong class="break-all">{{ editing.name }}</strong></label><label>大小<strong>{{ formatBytes(editing.size) }}</strong></label><label>访问 URL<CopyUrl :url="entryUrl(editing)" :label="editing.name + ' 的访问URL'" /></label><label>SHA-256<code class="break-all">{{ editing.sha256 ?? '无摘要' }}</code></label><label>更新时间<strong>{{ formatDate(editing.updatedAt) }}</strong></label></div>
-    <p class="form-footnote">{{ editing?.publicUrl ? '此文件已绑定公开制品路径，URL 可匿名下载。' : '此文件的 URL 需要团队账号登录。' }}</p>
-    <div class="modal-actions"><button class="button secondary" @click="copyPrivateLink"><Icon name="copy" :size="16" />复制文件 URL</button><a v-if="editing" :href="entryUrl(editing)" class="button primary">下载文件</a></div>
+    <div v-if="editing" class="detail-list"><label>文件名<strong class="break-all">{{ editing.name }}</strong></label><label>大小<strong>{{ formatBytes(editing.size) }}</strong></label><label>访问 URL<FileLink :item="editing" :label="editing.name + ' 的访问URL'" /></label><label>SHA-256<code class="break-all">{{ editing.sha256 ?? '无摘要' }}</code></label><label>更新时间<strong>{{ formatDate(editing.updatedAt) }}</strong></label></div>
+    <p class="form-footnote">{{ editing && links.requiresToken(editing) ? '私有文件：点击复制生成单文件24小时令牌链接，可在下载令牌中撤销。' : '公开文件：下载地址无需登录。' }}</p><p v-if="editing?.publicUrl" class="feedback error">此文件另有已发布的公开更新制品映射。将空间设为私有不会撤回原制品 URL，需要前往更新制品页退役该映射。</p>
+    <div class="modal-actions"><button class="button secondary" @click="copyPrivateLink"><Icon name="copy" :size="16" />复制文件 URL</button><button v-if="editing" class="button primary" :disabled="downloadingIds.includes(editing.id)" @click="download(editing)">下载文件</button></div>
   </Modal>
 </template>

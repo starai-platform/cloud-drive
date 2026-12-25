@@ -97,7 +97,7 @@ sudo -u cloud-deploy -H git clone --branch main https://github.com/starai-platfo
 安装、构建与检查：
 
 ```bash
-sudo -u cloud-deploy -H env PATH="$PATH" bash <<'BASH'
+sudo -u cloud-deploy -H env PATH="$PATH" npm_config_cache=/home/cloud-deploy/.npm bash <<'BASH'
 set -e
 umask 0022
 cd /www/wwwroot/cloud-drive
@@ -112,6 +112,20 @@ BASH
 ```
 
 不要先使用 `npm ci --omit=dev`，构建需要 devDependencies。保留锁文件和 allowScripts 策略，不用 `--ignore-scripts` 跳过全部安装脚本，不上传 Windows 的 node_modules。
+
+使用部署账号自己的 npm 缓存，避免 aaPanel 全局缓存归 root 所有时出现 EACCES；不要递归修改其他项目共用的全局缓存权限。
+
+如需运行真实 HTTP 集成测试，部分 aaPanel Nginx 含 Lua 模块，需要让隔离测试配置加载面板原有的 Lua 库。先核对主配置中的 `lua_package_path`，再按实际路径执行：
+
+```bash
+sudo -u cloud-deploy -H env PATH="$PATH" \
+    npm_config_cache=/home/cloud-deploy/.npm \
+    NGINX_BIN="$NGINX_BIN" \
+    NGINX_TEST_HTTP_CONFIG='lua_package_path "/www/server/nginx/lib/lua/?.lua;;";' \
+    bash -c 'cd /www/wwwroot/cloud-drive && npm run test:http'
+```
+
+`NGINX_TEST_HTTP_CONFIG` 仅用于测试临时配置，不会修改生产 Nginx；普通 Nginx 可省略此项。
 
 仅在依赖明确提示需要本机编译工具时，再安装 `build-essential python3 pkg-config` 并排查具体依赖；不要改锁文件或放开全部安装脚本。构建后应存在：
 
@@ -436,6 +450,12 @@ cloud_drive_cli restore:verify /www/cloud-drive-recovery/restore-check-01
 
 目标子目录必须不存在。该命令不切换生产；真正切换还需同步环境、Nginx alias 和 service 写入路径。恢复撤销旧会话、令牌和未完成上传，需重新登录 / 签发凭据。Node 补丁版路径改变时，更新主服务与备份服务 ExecStart，并 daemon-reload。
 
+## 空间下载升级注意
+
+升级到本功能版本时需显式应用 `004_workspace_downloads.sql`，同步更新整套 `deploy/nginx` 模板并重载 Nginx；只更新前端不能启用 `/d/空间/目录/文件名`。已有空间保持私有，进入“下载设置”后可改为公开；公开文件无需登录或令牌。操作与令牌期限见 [空间下载说明](17-workspace-downloads.md)。
+
+当前 Nginx 模板需要 realip 模块。直连可按来源 IP 使用黑名单；Cloudflare 后默认空黑名单正常下载，未配置专属可信回源认证时，非空黑名单会暂停该空间下载并返回 `CLIENT_IP_UNVERIFIED`。不要直接信任 CF 或 XFF 请求头。专属 mTLS 示例、日志脱敏取舍及每连接限速配置见 [Nginx 模板说明](../deploy/nginx/README.md)。CDN 不得强制缓存 `/d/` 与旧 content 接口。
+
 ## 12. 常见问题
 
 | 现象 | 优先检查 |
@@ -449,7 +469,7 @@ cloud_drive_cli restore:verify /www/cloud-drive-recovery/restore-check-01
 | 登录循环 / CSRF 403 | 实际域名 / 协议是否等于 ADMIN_ORIGIN，Host 是否保留，CDN / WAF 是否改写 |
 | 上传 413 | 分片 location 应允许 12m、原始制品 PUT 上限 2g，外层 CDN 可能另有限制 |
 | 上传 507 | 空闲磁盘、上传预留、本机备份、10 GiB / 10% 保护线 |
-| 下载 403 / 503 | worker 读取组、所有父目录执行权限、blob 0640、Nginx error.log |
+| 下载 403 / 503 | 空间 IP 策略、CLIENT_IP_UNVERIFIED、worker 读取组、父目录权限、blob 0640、请求 ID / 脱敏 access 日志 / 应用日志 |
 | 下载站首页 404 | 正常，使用完整文件 key URL；管理界面在另一域名 |
 | ZIP 404 / 返回 HTML | 通用静态正则、SPA fallback 或 CDN 是否抢先匹配，域名及 key 是否正确 |
 | 统计为零 / 缺口 | JSON 日志、应用读取权限、请求是否经 Nginx、旧轮换日志是否可找回 |

@@ -19,4 +19,32 @@
 
 Nginx 必须能只读数据盘 blobs 和读取代码静态目录；应用必须能读取下载日志。日志文件权限和轮换见部署文档。`http-context.conf` 要先加载，否则站点引用日志格式会报错。
 
-单域名仍保留两份日志：按原始 URL 将管理 / 私有下载写入 admin.access.log，公开制品写入 download.access.log。两个日志源路径保持不同，不要把环境中的两项设成同一个文件。单域名公开代理会剥离 Cookie，原始 PUT 仍需 Bearer。
+单域名仍保留两份日志：管理及旧 `/api/v1/files/:id/content` 写入 admin.access.log，`/d/` 空间下载（含私有令牌下载）与公开制品写入 download.access.log。两个日志源路径保持不同，不要把环境中的两项设成同一个文件。单域名公开代理会剥离 Cookie，原始 PUT 仍需 Bearer。
+
+## 空间下载、限速和日志
+
+`/d/空间URL名称/目录/文件名` 由 API 授权后通过内部 blob 分发，不能回退到 SPA。公开空间无需登录；私有空间使用下载令牌。空间下载均为 `private, no-store`，CDN 不得强制缓存 `/d/` 或旧 content 接口。策略变更作用于后续请求，不能收回已下载字节或中止已授权连接。
+
+`X-Accel-Limit-Rate` 由 Nginx 执行，单位为每连接字节/秒，0 不限。不要用 `proxy_ignore_headers` 禁用该头。并行连接总速度可能高于此值，下载位置需关闭额外压缩与缓存。
+
+access 日志只保留无 query 的原始路径。`/d/`、旧 `/api/v1/files/`、内部 blob 和缺失存储错误位置使用 `error_log /dev/null`，避免上游错误记录含令牌的原始请求行；这些位置通过脱敏 access、请求 ID 和应用结构化错误排障。Windows 生成配置时替换为 `nul`。主配置、CDN/WAF、浏览器历史等外部日志仍须单独检查，不要记录完整凭据 URL。下载设置 `Referrer-Policy: no-referrer`。
+
+## 可信访客 IP
+
+模板需要 `--with-http_realip_module`，使用实际 Nginx 二进制 `-V` 和 `-t` 检查。`$realip_remote_addr` 保留原始 TCP 对端，避免其他全局 real_ip 配置将未验证的头当成访客 IP。应用 `TRUST_PROXY=127.0.0.1`，只监听本机。Nginx 覆盖 X-Forwarded-For、X-Real-IP 和内部 IP 状态头。
+
+直连按 TCP 来源判断。Cloudflare 网段或 CF 标记请求默认 `unverified-proxy`：空黑名单正常下载，非空黑名单返回 `503 CLIENT_IP_UNVERIFIED`。共享网段及全局共享 AOP 证书不能证明请求来自本账号站点，不能单凭 CF-Connecting-IP 放行。[Cloudflare 官方要求](https://developers.cloudflare.com/fundamentals/reference/http-headers/#trust-visitor-ip-headers)、[Nginx realip 模块](https://nginx.org/en/docs/http/ngx_http_realip_module.html)。网段变更时同步 [Cloudflare IP 列表](https://www.cloudflare.com/ips/) 到 `http-context.conf`。
+
+需要代理后黑名单时，先配置本域名专属客户端 CA/证书及 zone/hostname 级 Authenticated Origin Pulls，再强制校验。以下仅为完成该配置后的 HTTPS server 补充示例，不能直接将占位证书路径上线：
+
+```nginx
+ssl_client_certificate /etc/cloud-drive/origin-client-ca.pem;
+ssl_verify_client on;
+real_ip_header CF-Connecting-IP;
+real_ip_recursive on;
+set_real_ip_from 173.245.48.0/20;
+# 必须在这里补齐 http-context.conf 的全部 Cloudflare IPv4/IPv6 网段。
+set $cd_authenticated_origin_enabled 1;
+```
+
+只有显式开启且 TLS 验证为 `SUCCESS` 才采用还原 IP。专属 CA/证书的正确部署是前提，开关本身不会认证 CF 头。上线须从允许/封禁的真实网络和直连源站分别验证。其他 CDN/反代也须建立可信来源链，不能直接信任用户可控头。
