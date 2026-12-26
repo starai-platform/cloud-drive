@@ -23,6 +23,22 @@ export function nodePath(ctx: AppContext,id:string): string {
   const rows=ctx.db.prepare(`WITH RECURSIVE chain AS (SELECT id,parent_id,name,workspace_id,0 AS level FROM nodes WHERE id=? UNION ALL SELECT n.id,n.parent_id,n.name,n.workspace_id,c.level+1 FROM nodes n JOIN chain c ON n.id=c.parent_id WHERE c.level<512 AND n.workspace_id=c.workspace_id) SELECT name FROM chain WHERE id<>(SELECT root_id FROM workspaces WHERE workspaces.id=chain.workspace_id) ORDER BY level DESC`).all(id) as {name:string}[];
   return rows.map(row=>row.name).join('/');
 }
+// Batched variant of nodePath for list endpoints: one recursive query resolves every requested node.
+export function nodePaths(ctx: AppContext, ids: string[]): Map<string, string> {
+  const result = new Map<string, string>();
+  if (!ids.length) return result;
+  // Same semantics as nodePath: the workspace root is never part of the path, so recursion stops before it.
+  const rows = ctx.db.prepare(`WITH RECURSIVE chain(root_id,id,parent_id,name,workspace_id,level,path) AS (
+      SELECT id,id,parent_id,name,workspace_id,0,CASE WHEN EXISTS(SELECT 1 FROM workspaces w WHERE w.root_id=nodes.id) THEN '' ELSE name END FROM nodes WHERE id IN (${ids.map(() => '?').join(',')})
+      UNION ALL
+      SELECT c.root_id,n.id,n.parent_id,n.name,n.workspace_id,c.level+1,
+        CASE WHEN c.path='' THEN n.name ELSE n.name||'/'||c.path END
+      FROM nodes n JOIN chain c ON n.id=c.parent_id WHERE c.level<512 AND n.workspace_id=c.workspace_id
+        AND NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.root_id=n.id)
+    ) SELECT root_id AS rootId,path,MAX(level) AS level FROM chain GROUP BY root_id`).all(...ids) as {rootId:string;path:string}[];
+  for (const row of rows) result.set(row.rootId, row.path);
+  return result;
+}
 export function authorizeNode(ctx:AppContext,actor:Principal,id:string,includeAncestors=false):void {
   if(actor.kind==='user') return;
   if(nodeWorkspaceId(ctx,id)!=='default')fail(403,'FORBIDDEN','现有文件令牌只允许访问默认空间');

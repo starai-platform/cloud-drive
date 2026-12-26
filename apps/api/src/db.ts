@@ -21,7 +21,8 @@ export function migrateDatabase(db: Database.Database): void {
 export function openDatabase(config: Config): Database.Database {
   mkdirSync(path.dirname(config.sqlitePath), { recursive: true });
   const db = new Database(config.sqlitePath);
-  db.pragma('foreign_keys = ON'); db.pragma('journal_mode = WAL'); db.pragma('synchronous = FULL'); db.pragma('busy_timeout = 5000');
+  // Default stays FULL; NORMAL is opt-in through SQLITE_SYNCHRONOUS for operators who accept WAL's durability trade-off.
+  db.pragma('foreign_keys = ON'); db.pragma('journal_mode = WAL'); db.pragma(`synchronous = ${config.sqliteSynchronous === 'NORMAL' ? 'NORMAL' : 'FULL'}`); db.pragma('busy_timeout = 5000');
   return db;
 }
 export function verifyDatabaseMigrations(db: Database.Database): void {

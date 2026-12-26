@@ -142,15 +142,19 @@ async function cleanupParts(ctx: AppContext, row: UploadRow): Promise<void> {
 export async function cleanupExpiredUploads(ctx: AppContext): Promise<{ sessions: number; stagingFiles: number; orphanPartDirectories: number }> {
   const now = Date.now();
   const streams = uploadStreams.get(ctx);
+  // Failed sessions keep their parts for a week so POST /complete can requeue assembly without re-uploading.
+  const failedRetention = 7 * 86400000;
   const candidates = ctx.db.prepare(`SELECT * FROM upload_sessions WHERE
-    (state IN ('created','uploading') AND expires_at<=?) OR state IN ('failed','cancelled','expired') OR
-    (state='completed' AND id IN (SELECT session_id FROM upload_parts)) ORDER BY updated_at,id LIMIT 100`).all(now) as UploadRow[];
+    (state IN ('created','uploading') AND expires_at<=?) OR state IN ('cancelled','expired') OR
+    (state='failed' AND updated_at<=?) OR
+    (state='completed' AND id IN (SELECT session_id FROM upload_parts)) ORDER BY updated_at,id LIMIT 100`).all(now, now - failedRetention) as UploadRow[];
   let sessions = 0;
   for (const row of candidates) {
     if (streams?.has(row.id)) continue;
     if (activeStates.includes(row.state)) ctx.db.prepare("UPDATE upload_sessions SET state='expired',reserved_bytes=0,updated_at=? WHERE id=? AND state IN ('created','uploading') AND expires_at<=?").run(now, row.id, now);
     await cleanupParts(ctx, row);
-    ctx.db.prepare('UPDATE upload_sessions SET updated_at=?,reserved_bytes=0 WHERE id=?').run(now, row.id);
+    // Do not refresh updated_at here: terminal rows are purged relative to when they actually ended.
+    ctx.db.prepare('UPDATE upload_sessions SET reserved_bytes=0 WHERE id=? AND reserved_bytes<>0').run(row.id);
     sessions++;
   }
   let stagingFiles = 0;
@@ -366,12 +370,23 @@ export async function registerUploads(app: FastifyInstance, ctx: AppContext): Pr
   app.post<{ Params: { id: string } }>('/api/v1/uploads/:id/complete', { schema: { params: idParams } }, async (request, reply) => {
     const { row, actor } = getUpload(ctx, request, request.params.id);
     if (row.state === 'completed' && row.receipt_json) return send(request, reply, JSON.parse(row.receipt_json));
-    if (!['created', 'uploading', 'assembling', 'verifying'].includes(row.state)) fail(409, 'UPLOAD_BUSY', '上传会话无法完成');
+    if (!['created', 'uploading', 'assembling', 'verifying', 'failed'].includes(row.state)) fail(409, 'UPLOAD_BUSY', '上传会话无法完成');
     const count = ctx.db.prepare('SELECT COUNT(*) AS count FROM upload_parts WHERE session_id=?').get(row.id) as { count: number };
     if (count.count !== row.part_count) fail(409, 'MISSING_PARTS', '分片未全部上传');
+    const key = `assemble:${row.id}`;
     const jobId = ctx.db.transaction(() => {
-      ctx.db.prepare("UPDATE upload_sessions SET state='assembling',updated_at=? WHERE id=? AND state IN ('created','uploading')").run(Date.now(), row.id);
-      return queueJob(ctx, 'assemble', `assemble:${row.id}`, { ...actorPayload(ctx, actor), uploadId: row.id });
+      const payload = { ...actorPayload(ctx, actor), uploadId: row.id };
+      if (row.state === 'failed') {
+        // Requeue the original failed assembly job instead of forcing every part to be uploaded again.
+        const failed = ctx.db.prepare("SELECT id FROM jobs WHERE idempotency_key=? AND state='failed'").get(key) as { id: string } | undefined;
+        if (failed) {
+          ctx.db.prepare("UPDATE jobs SET state='queued',error_code=NULL,result_json=NULL,lease_until=NULL,payload_json=?,updated_at=? WHERE id=? AND state='failed'").run(JSON.stringify(payload), Date.now(), failed.id);
+          ctx.db.prepare("UPDATE upload_sessions SET state='assembling',updated_at=? WHERE id=? AND state='failed'").run(Date.now(), row.id);
+          return failed.id;
+        }
+      }
+      ctx.db.prepare("UPDATE upload_sessions SET state='assembling',updated_at=? WHERE id=? AND state IN ('created','uploading','failed')").run(Date.now(), row.id);
+      return queueJob(ctx, 'assemble', key, payload);
     }).immediate();
     return send(request, reply, { jobId, uploadId: row.id }, 202);
   });

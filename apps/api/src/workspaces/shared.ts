@@ -17,6 +17,16 @@ export function getWorkspace(ctx: AppContext, id = 'default'): WorkspaceRow {
   return row;
 }
 
+export function workspacesByIds(ctx: AppContext, ids: string[]): Map<string, WorkspaceRow> {
+  const unique = [...new Set(ids)];
+  const rows = unique.length
+    ? ctx.db.prepare(`SELECT * FROM workspaces WHERE id IN (${unique.map(() => '?').join(',')})`).all(...unique) as WorkspaceRow[]
+    : [];
+  const map = new Map(rows.map(row => [row.id, row]));
+  for (const id of unique) if (!map.has(id)) fail(404, 'WORKSPACE_NOT_FOUND', '空间不存在');
+  return map;
+}
+
 export function nodeWorkspaceId(ctx: AppContext, id: string): string {
   const row = ctx.db.prepare('SELECT workspace_id FROM nodes WHERE id=?').get(id) as { workspace_id: string } | undefined;
   if (!row) fail(409, 'INVALID_PARENT', '目录或文件不存在');

@@ -74,8 +74,34 @@ function assertUnprotected(ctx: AppContext, asset: AssetRow): void {
     WHERE i.object_key=? AND b.protected=1 LIMIT 1`).get(asset.object_key)) fail(409, 'FILE_REFERENCED', '该制品被受保护批次引用，请先解除保护');
 }
 
-function privateAddress(address: string): boolean {
-  if (isIP(address) === 4) {
+// Expands any valid IPv6 form (compressed, fully expanded, or with a dotted IPv4 tail) to eight hextets
+// so range checks cannot be bypassed by a different textual representation of the same address.
+function ipv6Hextets(address: string): number[] | null {
+  let value = address.toLowerCase();
+  const dotted = /:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
+  if (dotted) {
+    const parts = (dotted[1] ?? '').split('.').map(Number);
+    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+    const [a = 0, b = 0, c = 0, d = 0] = parts;
+    value = `${value.slice(0, -dotted[1]!.length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head = '', tail] = value.split('::');
+  const parse = (part: string): number[] | null => {
+    if (part === '') return [];
+    const values = part.split(':').map(group => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : NaN));
+    return values.some(Number.isNaN) ? null : values;
+  };
+  const headGroups = parse(head); const tailGroups = tail === undefined ? [] : parse(tail);
+  if (!headGroups || !tailGroups) return null;
+  if (tail === undefined) return headGroups.length === 8 ? headGroups : null;
+  const fill = 8 - headGroups.length - tailGroups.length;
+  if (fill < 1) return null;
+  return [...headGroups, ...new Array<number>(fill).fill(0), ...tailGroups];
+}
+
+export function privateAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) {
     const bytes = address.split('.').map(Number);
     return bytes[0] === 0 || bytes[0] === 10 || bytes[0] === 127 || bytes[0]! >= 224 || (bytes[0] === 169 && bytes[1] === 254) ||
       (bytes[0] === 172 && bytes[1]! >= 16 && bytes[1]! <= 31) || (bytes[0] === 192 && bytes[1] === 168) ||
@@ -83,9 +109,20 @@ function privateAddress(address: string): boolean {
       (bytes[0] === 192 && bytes[1] === 0) || (bytes[0] === 198 && bytes[1] === 51 && bytes[2] === 100) ||
       (bytes[0] === 203 && bytes[1] === 0 && bytes[2] === 113);
   }
-  const value = address.toLowerCase();
-  if (value.startsWith('::ffff:')) return privateAddress(value.slice(7));
-  return value === '::' || value === '::1' || /^(f[cd]|fe|ff|2001:db8:)/.test(value) || !isIP(value);
+  if (family !== 6) return true;
+  const hextets = ipv6Hextets(address);
+  if (!hextets) return true;
+  const first = hextets[0] ?? 0;
+  // ::ffff:a.b.c.d (IPv4-mapped) and ::a.b.c.d (IPv4-compatible, except :: and ::1) are judged as IPv4.
+  const mapped = hextets.slice(0, 5).every(part => part === 0) && hextets[5] === 0xffff;
+  const compatible = hextets.slice(0, 6).every(part => part === 0) && !(hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1));
+  if (mapped || compatible) {
+    const low = hextets[6] ?? 0; const high = hextets[7] ?? 0;
+    return privateAddress([low >> 8, low & 0xff, high >> 8, high & 0xff].join('.'));
+  }
+  return hextets.every(part => part === 0) || (hextets.slice(0, 7).every(part => part === 0) && hextets[7] === 1) ||
+    (first & 0xff00) === 0xfe00 || (first & 0xff00) === 0xff00 || (first & 0xfe00) === 0xfc00 ||
+    (first === 0x2001 && hextets[1] === 0x0db8);
 }
 
 async function verifyPublic(ctx: AppContext, item: ItemRow, mode: string, verificationNonce: string): Promise<void> {

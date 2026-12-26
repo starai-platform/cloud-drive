@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { AppContext } from '../context.js';
 import { fail } from '../http.js';
@@ -49,7 +49,7 @@ async function ensureCopied(source: string, destination: string, expected: Backu
 
 function claimBackup(ctx: AppContext, id: string, ownerId: string): void {
   ctx.db.transaction(() => {
-    const blocking = ctx.db.prepare("SELECT id FROM jobs WHERE ((type='backup' AND state IN ('queued','running')) OR (type='gc' AND state='running')) AND id<>? LIMIT 1").get(id);
+    const blocking = ctx.db.prepare("SELECT id FROM jobs WHERE ((type='backup' AND state IN ('queued','running')) OR (type IN ('gc','reconcile') AND state='running')) AND id<>? LIMIT 1").get(id);
     if (blocking) fail(409, 'MAINTENANCE_BUSY', '已有备份或清理任务，请稍后重试', true);
     const existing = ctx.db.prepare('SELECT type,state FROM jobs WHERE id=?').get(id) as { type: string; state: string } | undefined;
     if (existing && (existing.type !== 'backup' || !['queued', 'running', 'failed'].includes(existing.state))) fail(409, 'JOB_CONFLICT', '备份任务已结束或标识不可复用');
@@ -100,7 +100,10 @@ export async function createBackup(ctx: AppContext, jobId: string = randomUUID()
     const result: BackupVerification = { id: jobId, path: directory, blobs: blobs.length,
       bytes: blobs.reduce((sum, blob) => sum + blob.size, databaseDigest.size), snapshotAt: manifest.snapshotAt, verifiedAt: iso(Date.now()) };
     const { path: _path, ...publicResult } = result;
-    ctx.db.prepare("UPDATE jobs SET state='succeeded',result_json=?,lease_until=NULL,updated_at=? WHERE id=?").run(JSON.stringify(publicResult), Date.now(), jobId);
+    let prunedBackups = 0;
+    // Retention is opt-in (BACKUP_RETENTION_COUNT > 0) and must never fail an already verified backup.
+    try { prunedBackups = await pruneBackups(ctx, directory); } catch { prunedBackups = 0; }
+    ctx.db.prepare("UPDATE jobs SET state='succeeded',result_json=?,lease_until=NULL,updated_at=? WHERE id=?").run(JSON.stringify({ ...publicResult, prunedBackups }), Date.now(), jobId);
     return result;
   } catch (error) {
     ctx.db.prepare("UPDATE jobs SET state='failed',error_code='BACKUP_FAILED',lease_until=NULL,updated_at=? WHERE id=?").run(Date.now(), jobId);
@@ -212,6 +215,30 @@ export async function verifyRestoredDirectory(directory: string): Promise<Record
     if (actual.sha256 !== blob.sha256 || actual.size !== blob.size) throw new Error('Restored blob digest mismatch');
   }
   return { path: root, blobs: blobs.length, bytes: blobs.reduce((sum, blob) => sum + blob.size, 0), verifiedAt: iso(Date.now()) };
+}
+
+// Only directories that live directly in backupLocalDir and carry a valid manifest are ever pruned;
+// anything else found there is left untouched. Disabled by default (BACKUP_RETENTION_COUNT=0).
+async function pruneBackups(ctx: AppContext, newest: string): Promise<number> {
+  const keep = ctx.config.backupRetentionCount ?? 0;
+  if (keep <= 0) return 0;
+  const root = resolve(ctx.config.backupLocalDir);
+  const candidates: { path: string; snapshotAt: number }[] = [];
+  for (const directory of await listBackups(root)) {
+    const candidatePath = resolve(directory);
+    if (candidatePath === resolve(newest) || dirname(candidatePath) !== root) continue;
+    try {
+      const manifest = await readManifest(candidatePath);
+      candidates.push({ path: candidatePath, snapshotAt: Date.parse(manifest.snapshotAt) });
+    } catch { /* not a verified backup directory: never delete */ }
+  }
+  candidates.sort((a, b) => b.snapshotAt - a.snapshotAt);
+  let pruned = 0;
+  for (const candidate of candidates.slice(Math.max(0, keep - 1))) {
+    await rm(candidate.path, { recursive: true, force: true });
+    pruned += 1;
+  }
+  return pruned;
 }
 
 export async function listBackups(directory: string): Promise<string[]> {

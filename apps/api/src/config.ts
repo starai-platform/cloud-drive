@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import path from 'node:path';
 
 export interface Config {
@@ -6,7 +7,8 @@ export interface Config {
   uploadPartConcurrency: number; uploadGlobalConcurrency: number; assemblyConcurrency: number; uploadIdleTtlSeconds: number; uploadMaxTtlSeconds: number;
   minFreeDiskBytes: number; minFreeDiskPercent: number; trashRetentionDays: number; artifactEditions: string[]; artifactPlatforms: string[];
   logSourceDownload: string; logSourceAdmin: string; metricsPollSeconds: number; auditRetentionDays: number; monthlyTransferBudgetBytes: number;
-  transferBudgetTimezone: string; backupLocalDir: string;
+  transferBudgetTimezone: string; backupLocalDir: string; uploadSessionRetentionDays: number; backupRetentionCount: number;
+  sqliteSynchronous: 'FULL' | 'NORMAL';
 }
 const numberValue = (env: NodeJS.ProcessEnv, key: string, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER): number => {
   const value = Number(env[key] ?? fallback);
@@ -23,6 +25,30 @@ const listValue = (value: string): string[] => {
   if (!items.length || items.some(item => !/^[a-z0-9_-]+$/.test(item))) throw new Error('Invalid artifact allowlist');
   return items;
 };
+// Fastify would accept true/* (trust every peer). Require explicit proxy addresses or CIDRs instead.
+const trustProxyValue = (value: string | undefined): string | false => {
+  if (value === undefined || value.trim() === '' || value.trim() === 'false') return false;
+  const raw = value.trim();
+  if (raw.toLowerCase() === 'true' || raw === '*') throw new Error('Invalid configuration: TRUST_PROXY must list explicit proxy IPs or CIDRs, not true or *');
+  const entries = raw.split(',').map(item => item.trim());
+  for (const entry of entries) {
+    const pieces = entry.split('/');
+    const address = pieces[0] ?? '';
+    const family = isIP(address);
+    if (pieces.length > 2 || !family) throw new Error('Invalid configuration: TRUST_PROXY');
+    if (pieces.length === 2) {
+      const prefix = pieces[1] ?? '';
+      if (!/^(0|[1-9][0-9]*)$/.test(prefix) || Number(prefix) > (family === 4 ? 32 : 128) || Number(prefix) === 0) throw new Error('Invalid configuration: TRUST_PROXY');
+    }
+  }
+  return entries.join(',');
+};
+// FULL keeps the previous durability guarantee; NORMAL is the WAL trade-off the operator must opt into explicitly.
+const sqliteSynchronousValue = (value: string | undefined): 'FULL' | 'NORMAL' => {
+  const normalized = (value ?? 'FULL').trim().toUpperCase();
+  if (normalized !== 'FULL' && normalized !== 'NORMAL') throw new Error('Invalid configuration: SQLITE_SYNCHRONOUS must be FULL or NORMAL');
+  return normalized;
+};
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const nodeEnv = env.NODE_ENV ?? 'development';
   const dataRoot = path.resolve(env.APP_DATA_ROOT ?? path.join(import.meta.dirname, '../../../data'));
@@ -38,7 +64,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!['127.0.0.1', '::1'].includes(env.HOST ?? '127.0.0.1')) throw new Error('API must listen on loopback');
   return {
     nodeEnv, host: env.HOST ?? '127.0.0.1', port: numberValue(env, 'PORT', 7310, 1, 65535), adminOrigin, downloadOrigin,
-    cookieSecure, trustProxy: env.TRUST_PROXY || false, dataRoot, sqlitePath, logLevel: env.LOG_LEVEL ?? 'info',
+    cookieSecure, trustProxy: trustProxyValue(env.TRUST_PROXY), dataRoot, sqlitePath, logLevel: env.LOG_LEVEL ?? 'info',
     maxUploadBytes: numberValue(env, 'MAX_UPLOAD_BYTES', 8589934592, 1, 8589934592), rawArtifactMaxBytes: numberValue(env, 'RAW_ARTIFACT_MAX_BYTES', 2147483648, 1, 2147483648),
     uploadPartBytes: numberValue(env, 'UPLOAD_PART_BYTES', 8388608, 1, 10485760), uploadPartConcurrency: numberValue(env, 'UPLOAD_PART_CONCURRENCY', 3, 1, 16),
     uploadGlobalConcurrency: numberValue(env, 'UPLOAD_GLOBAL_CONCURRENCY', 6, 1, 64), assemblyConcurrency: numberValue(env, 'ASSEMBLY_CONCURRENCY', 1, 1, 1),
@@ -47,6 +73,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trashRetentionDays: numberValue(env, 'TRASH_RETENTION_DAYS', 30, 1, 3650), artifactEditions: listValue(env.ARTIFACT_EDITIONS ?? 'general,zhangyuge'), artifactPlatforms: listValue(env.ARTIFACT_PLATFORMS ?? 'win,mac'),
     logSourceDownload: env.LOG_SOURCE_DOWNLOAD ?? '', logSourceAdmin: env.LOG_SOURCE_ADMIN ?? '', metricsPollSeconds: numberValue(env, 'METRICS_POLL_SECONDS', 10, 1),
     auditRetentionDays: numberValue(env, 'AUDIT_RETENTION_DAYS', 180, 1), monthlyTransferBudgetBytes: numberValue(env, 'MONTHLY_TRANSFER_BUDGET_BYTES', 0),
-    transferBudgetTimezone: env.TRANSFER_BUDGET_TIMEZONE ?? 'Asia/Shanghai', backupLocalDir: path.resolve(env.BACKUP_LOCAL_DIR ?? path.join(dataRoot, 'backups'))
+    transferBudgetTimezone: env.TRANSFER_BUDGET_TIMEZONE ?? 'Asia/Shanghai', backupLocalDir: path.resolve(env.BACKUP_LOCAL_DIR ?? path.join(dataRoot, 'backups')),
+    uploadSessionRetentionDays: numberValue(env, 'UPLOAD_SESSION_RETENTION_DAYS', 30, 1, 3650),
+    backupRetentionCount: numberValue(env, 'BACKUP_RETENTION_COUNT', 0, 0, 365),
+    sqliteSynchronous: sqliteSynchronousValue(env.SQLITE_SYNCHRONOUS)
   };
 }

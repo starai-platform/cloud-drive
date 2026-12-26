@@ -11,6 +11,7 @@ import { createBackup, verifyBackup, restoreBackup, verifyRestoredDirectory } fr
 import { collectLogs } from './operations/metrics.js';
 import { planGc, applyGc } from './operations/gc.js';
 import { runMaintenance } from './operations/maintenance.js';
+import { applyStoredSettings } from './settings.js';
 
 const print = (value: unknown): void => { process.stdout.write(`${JSON.stringify(value, null, 2)}\n`); };
 
@@ -69,6 +70,8 @@ async function main(): Promise<void> {
   try {
     if (command === 'migrate') { migrateDatabase(db); print({ migrated: true }); return; }
     verifyDatabaseMigrations(db);
+    // CLI commands (scheduled maintenance/backup/GC) must honour admin-edited runtime settings.
+    applyStoredSettings(ctx);
     if (command === 'user:create') {
       const prompt = createPromisesInterface({ input: process.stdin, output: process.stdout });
       const username = args[0] ?? await prompt.question('账号名称：');

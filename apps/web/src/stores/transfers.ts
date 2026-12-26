@@ -103,13 +103,30 @@ export const useTransfers = defineStore('transfers', () => {
     if (!task) throw new Error('传输记录不存在');
     return task;
   }
+  const persistAt = new Map<string, number>();
+  const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  async function flushPersistence(id: string): Promise<void> {
+    const task = entries.value.find(entry => entry.id === id);
+    if (!task) return;
+    persistAt.set(id, Date.now());
+    try { await persistTasks([task]); }
+    catch { persistenceWarning.value = '浏览器无法持久保存续传信息。请保持此页面打开。'; }
+  }
   async function update(id: string, fields: Partial<Transfer>): Promise<void> {
     const previous = entries.value.find(task => task.id === id);
     if (!previous) return;
     entries.value = entries.value.map(task => task.id === id ? { ...task, ...fields } : task);
     if (fields.state === 'completed' && previous.state !== 'completed') metadataVersion.value += 1;
-    try { await persistTasks([taskById(id)]); }
-    catch { persistenceWarning.value = '浏览器无法持久保存续传信息。请保持此页面打开。'; }
+    // State transitions persist immediately; per-part progress is coalesced to at most one write per second.
+    const immediate = fields.state !== undefined || fields.receipt !== undefined || fields.error !== undefined || fields.uploaded === undefined;
+    if (immediate || Date.now() - (persistAt.get(id) ?? 0) >= 1000) {
+      const timer = persistTimers.get(id);
+      if (timer) { clearTimeout(timer); persistTimers.delete(id); }
+      await flushPersistence(id);
+      return;
+    }
+    if (persistTimers.has(id)) return;
+    persistTimers.set(id, setTimeout(() => { persistTimers.delete(id); void flushPersistence(id); }, 1000));
   }
   async function init(): Promise<void> {
     const ownerId = session.current?.user.id;
@@ -346,6 +363,23 @@ export const useTransfers = defineStore('transfers', () => {
     await update(id, { uploadId: undefined, jobId: undefined, creationKey: crypto.randomUUID(), state: 'queued', uploaded: 0, error: '' });
     void processQueue();
   }
+  async function retryAssembly(id: string): Promise<void> {
+    const task = taskById(id);
+    if (controllers.has(id)) throw new Error('正在停止上一次传输，请稍后重试');
+    if (!task.uploadId) { await update(id, { state: 'reselect' }); return; }
+    const controller = new AbortController();
+    controllers.set(id, controller);
+    try {
+      await uploadCapabilities();
+      await update(id, { state: 'assembling', error: '' });
+      const result = await session.api<{ jobId?: string }>(`/uploads/${task.uploadId}/complete`, { method: 'POST', body: '{}', signal: controller.signal });
+      if (result.jobId) { await update(id, { jobId: result.jobId }); await waitForJob(id, result.jobId, controller.signal); }
+    } catch (error) {
+      const currentTask = entries.value.find(entry => entry.id === id);
+      if (!currentTask || currentTask.state === 'cancelled') return;
+      await update(id, { state: controller.signal.aborted ? 'paused' : 'failed', error: controller.signal.aborted ? '' : errorMessage(error) });
+    } finally { controllers.delete(id); }
+  }
   async function cancel(id: string): Promise<void> {
     controllers.get(id)?.abort();
     const task = taskById(id);
@@ -366,5 +400,5 @@ export const useTransfers = defineStore('transfers', () => {
     loadedFor = undefined;
     void init();
   });
-  return { tasks, active, metadataVersion, fileConcurrency, persistenceWarning, init, addFiles, addSelection, addArtifact, pause, resume, restart, cancel };
+  return { tasks, active, metadataVersion, fileConcurrency, persistenceWarning, init, addFiles, addSelection, addArtifact, pause, resume, restart, retryAssembly, cancel };
 });

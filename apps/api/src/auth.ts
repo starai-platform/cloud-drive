@@ -13,6 +13,20 @@ const csrfFor = (token: string): string => createHmac('sha256', token).update('c
 const cookieName = (ctx: AppContext): string => ctx.config.cookieSecure ? '__Host-cloud_drive_session' : 'cloud_drive_dev_session';
 const publicUser = (user: UserRow): {id: string; username: string; role: Role} => ({id: user.id, username: user.username, role: user.role});
 const safeEqual = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// Sliding-session / last-used timestamps only need minute granularity; avoid one fsync-backed write per request.
+const touchWindow = 60000;
+const touchState = new WeakMap<AppContext, { sessions: Map<string, number>; tokens: Map<string, number> }>();
+const touchMaps = (ctx: AppContext): { sessions: Map<string, number>; tokens: Map<string, number> } => {
+  const existing = touchState.get(ctx);
+  if (existing) return existing;
+  const created = { sessions: new Map<string, number>(), tokens: new Map<string, number>() };
+  touchState.set(ctx, created);
+  return created;
+};
+const rememberTouch = (map: Map<string, number>, key: string, now: number): void => {
+  map.delete(key); map.set(key, now);
+  while (map.size > 5000) { const oldest = map.keys().next().value; if (oldest === undefined) break; map.delete(oldest); }
+};
 const roleValue = (value: unknown): Role => {
   if (value !== 'admin' && value !== 'maintainer' && value !== 'viewer') fail(400, 'INVALID_REQUEST', '角色无效');
   return value;
@@ -37,7 +51,12 @@ function currentSession(ctx: AppContext, request: FastifyRequest): {row: Session
     FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`).get(digest(token)) as SessionRow | undefined;
   const now = Date.now();
   if (!row || row.disabled_at || row.auth_version !== row.session_version || row.expires_at <= now || row.created_at + 604800000 <= now) fail(401, 'UNAUTHENTICATED', '登录已过期，请重新登录');
-  ctx.db.prepare('UPDATE sessions SET last_seen_at=?,expires_at=? WHERE token_hash=?').run(now,Math.min(now+43200000,row.created_at+604800000),row.token_hash);
+  // Throttle touch writes: a sliding session only needs minute-granularity persistence.
+  const touched = touchMaps(ctx).sessions;
+  if (now - (touched.get(row.token_hash) ?? 0) >= touchWindow || row.expires_at <= now + touchWindow) {
+    ctx.db.prepare('UPDATE sessions SET last_seen_at=?,expires_at=? WHERE token_hash=?').run(now,Math.min(now+43200000,row.created_at+604800000),row.token_hash);
+    rememberTouch(touched, row.token_hash, now);
+  }
   return {row,token};
 }
 export function authenticate(ctx: AppContext, request: FastifyRequest, scope?: string, objectKey?: string): Principal {
@@ -60,27 +79,55 @@ function bearerPrincipal(ctx: AppContext, authorization: string): Principal {
   const row = ctx.db.prepare(`SELECT t.*,u.role,u.auth_version,u.disabled_at FROM api_tokens t JOIN users u ON u.id=t.owner_id WHERE t.token_hash=?`).get(digest(authorization.slice(7))) as
     {id:string;owner_id:string;role:Role;scopes_json:string;prefixes_json:string;revoked_at:number|null;expires_at:number;disabled_at:number|null;auth_version:number;owner_auth_version:number} | undefined;
   if (!row || row.revoked_at || row.disabled_at || row.expires_at <= Date.now() || row.auth_version !== row.owner_auth_version) fail(401,'UNAUTHENTICATED','令牌已过期或撤销');
-  ctx.db.prepare('UPDATE api_tokens SET last_used_at=? WHERE id=?').run(Date.now(),row.id);
+  const touched = touchMaps(ctx).tokens; const now = Date.now();
+  if (now - (touched.get(row.id) ?? 0) >= touchWindow) {
+    ctx.db.prepare('UPDATE api_tokens SET last_used_at=? WHERE id=?').run(now,row.id);
+    rememberTouch(touched, row.id, now);
+  }
   const scopes = (JSON.parse(row.scopes_json) as string[]).filter(scope => ROLE_SCOPES[row.role].some(allowed => allowed === scope));
   return {id:row.owner_id,role:row.role,kind:'token',tokenId:row.id,scopes,prefixes:JSON.parse(row.prefixes_json) as string[]};
 }
 export async function registerAuth(app: FastifyInstance, ctx: AppContext): Promise<void> {
   const failures = new Map<string,{count:number;until:number}>();
+  const failureWindow = 60000; const maxFailures = 5; const maxEntries = 10000; const maxVerifications = 4;
+  let activeVerifications = 0;
+  // Bounded table: evict the oldest entry instead of refusing every login once the table is large.
+  const recordFailure = (key: string, now: number): void => {
+    const previous = failures.get(key);
+    const count = (previous && previous.until > now ? previous.count : 0) + 1;
+    failures.delete(key);
+    failures.set(key, { count, until: now + failureWindow });
+    while (failures.size > maxEntries) { const oldest = failures.keys().next().value; if (oldest === undefined) break; failures.delete(oldest); }
+  };
+  const isLimited = (key: string, now: number): boolean => {
+    const entry = failures.get(key);
+    if (!entry) return false;
+    if (entry.until <= now) { failures.delete(key); return false; }
+    return entry.count >= maxFailures;
+  };
+  // argon2id uses 64 MiB per verification; cap concurrent work so login bursts cannot exhaust memory.
+  const verifyPassword = async (hash: string, password: string): Promise<boolean> => {
+    if (activeVerifications >= maxVerifications) fail(503, 'AUTH_BUSY', '登录验证繁忙，请稍后重试', true);
+    activeVerifications += 1;
+    try { return await argon2.verify(hash, password).catch(() => false); }
+    finally { activeVerifications -= 1; }
+  };
   const dummyPasswordHash=await argon2.hash(randomBytes(32),{type:argon2.argon2id,memoryCost:65536,timeCost:3,parallelism:1});
   app.post('/api/v1/auth/login', async (request,reply) => {
     if (request.headers.origin !== ctx.config.adminOrigin) fail(403,'CSRF_INVALID','登录请求来源不可信');
     const body = objectBody(request.body); const username = textValue(body.username,64).normalize('NFC'); const password = textValue(body.password,1024);
-    const keys = [`ip:${request.ip}`,`user:${username.toLowerCase()}`]; const now=Date.now();
-    for (const [key,value] of failures) if (value.until<=now) failures.delete(key);
-    if (keys.some(key => (failures.get(key)?.count ?? 0)>=5) || failures.size>10000) fail(429,'RATE_LIMITED','尝试次数过多，请一分钟后重试',true);
-    const user = ctx.db.prepare('SELECT * FROM users WHERE username_key=?').get(username.toLowerCase()) as UserRow|undefined;
-    const valid = await argon2.verify(user?.password_hash??dummyPasswordHash,password).catch(()=>false);
+    const usernameKey = username.toLowerCase(); const now=Date.now();
+    const ipKey = `ip:${request.ip}`;
+    const user = ctx.db.prepare('SELECT * FROM users WHERE username_key=?').get(usernameKey) as UserRow|undefined;
+    // Per-IP throttling only: a username bucket would let anyone lock a known account (e.g. admin) from any IP.
+    if (isLimited(ipKey, now)) fail(429,'RATE_LIMITED','尝试次数过多，请一分钟后重试',true);
+    const valid = await verifyPassword(user?.password_hash ?? dummyPasswordHash, password);
     if (!user || !valid || user.disabled_at) {
-      keys.forEach(key => failures.set(key,{count:(failures.get(key)?.count??0)+1,until:now+60000}));
+      recordFailure(ipKey, now);
       ctx.audit(null,'auth.login','user',username,request.id,{result:'denied'});
       fail(401,'INVALID_CREDENTIALS','账号或密码错误');
     }
-    keys.forEach(key=>failures.delete(key));
+    failures.delete(ipKey);
     const token=randomBytes(32).toString('hex'); const csrfToken=csrfFor(token);
     ctx.db.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?,?)').run(digest(token),user.id,user.auth_version,digest(csrfToken),now,now+43200000,now);
     reply.setCookie(cookieName(ctx),token,{path:'/',httpOnly:true,secure:ctx.config.cookieSecure,sameSite:'lax',maxAge:604800});
@@ -96,7 +143,10 @@ export async function registerAuth(app: FastifyInstance, ctx: AppContext): Promi
   app.put('/api/v1/auth/password',async(request,reply)=>{
     const actor=ctx.auth(request); if(actor.kind!=='user') fail(403,'FORBIDDEN','请通过账号会话修改密码');
     const body=objectBody(request.body); const user=ctx.db.prepare('SELECT * FROM users WHERE id=?').get(actor.id) as UserRow;
-    if(!await argon2.verify(user.password_hash,textValue(body.currentPassword,1024))) fail(403,'INVALID_CREDENTIALS','当前密码错误');
+    const passwordKey=`password:${actor.id}`; const now=Date.now();
+    if(isLimited(passwordKey,now)) fail(429,'RATE_LIMITED','尝试次数过多，请一分钟后重试',true);
+    if(!await verifyPassword(user.password_hash,textValue(body.currentPassword,1024))){recordFailure(passwordKey,now);ctx.audit(actor,'auth.password','user',actor.id,request.id,{result:'denied'});fail(403,'INVALID_CREDENTIALS','当前密码错误');}
+    failures.delete(passwordKey);
     const hash=await argon2.hash(validatePassword(body.newPassword),{type:argon2.argon2id,memoryCost:65536,timeCost:3,parallelism:1});
     ctx.auth(request);
     ctx.db.transaction(()=>{ctx.db.prepare('UPDATE users SET password_hash=?,auth_version=auth_version+1,updated_at=? WHERE id=?').run(hash,Date.now(),actor.id);ctx.db.prepare('DELETE FROM sessions WHERE user_id=?').run(actor.id);}).immediate();

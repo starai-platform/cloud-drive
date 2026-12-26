@@ -10,6 +10,7 @@ include /www/wwwroot/cloud-drive/deploy/nginx/blob-internal.inc;
 location ^~ /d/ {
     error_log /dev/null;
     add_header Referrer-Policy no-referrer always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
     add_header Cache-Control "private, no-store" always;
     include /www/wwwroot/cloud-drive/deploy/nginx/proxy-common.inc;
     proxy_set_header Cookie "";

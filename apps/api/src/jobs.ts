@@ -59,23 +59,15 @@ export async function registerJobs(app: FastifyInstance, ctx: AppContext): Promi
     return send(request, reply, { id: row.id, type: row.type, state: row.state, result: row.result_json ? JSON.parse(row.result_json) : null,
       errorCode: row.error_code, createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString() });
   });
-  let active: Promise<void> | undefined;
   let closing = false;
-  const run = async (): Promise<void> => {
-    const available = handlers.get(ctx);
-    if (!available?.size || closing) return;
-    const now = Date.now();
-    for (const type of available.keys()) ctx.db.prepare("UPDATE jobs SET state='queued',lease_until=NULL WHERE type=? AND state='running' AND lease_until<?").run(type, now);
-    const types = [...available.keys()];
-    const row = ctx.db.prepare(`SELECT * FROM jobs WHERE state='queued' AND type IN (${types.map(() => '?').join(',')}) ORDER BY created_at,id LIMIT 1`).get(...types) as JobRow | undefined;
-    if (!row) return;
-    const claimed = ctx.db.prepare("UPDATE jobs SET state='running',attempts=attempts+1,lease_until=?,updated_at=? WHERE id=? AND state='queued'").run(now + 30000, now, row.id);
-    if (!claimed.changes) return;
+  // One lane per job type: a long assemble no longer blocks backup/verify/reconcile (and vice versa).
+  const lanes = new Map<string, number>();
+  const settled = new Set<Promise<void>>();
+  const limitFor = (type: string): number => (type === 'assemble' ? Math.max(1, ctx.config.assemblyConcurrency) : 1);
+  const execute = async (row: JobRow, handler: JobHandler): Promise<void> => {
     const lease = setInterval(() => { ctx.db.prepare("UPDATE jobs SET lease_until=?,updated_at=? WHERE id=? AND state='running'").run(Date.now() + 30000, Date.now(), row.id); }, 5000);
     lease.unref();
     try {
-      const handler = available.get(row.type);
-      if (!handler) return;
       const result = await handler(row, JSON.parse(row.payload_json) as JobPayload);
       ctx.db.prepare("UPDATE jobs SET state='succeeded',result_json=?,lease_until=NULL,updated_at=? WHERE id=? AND state='running'").run(JSON.stringify(result ?? {}), Date.now(), row.id);
     } catch (error) {
@@ -84,9 +76,51 @@ export async function registerJobs(app: FastifyInstance, ctx: AppContext): Promi
       app.log.error({ jobId: row.id, code }, '后台任务失败');
     } finally { clearInterval(lease); }
   };
-  const tick = (): void => { if (!active && !closing) active = run().finally(() => { active = undefined; }); };
+  const claim = (type: string): JobRow | undefined => {
+    const now = Date.now();
+    ctx.db.prepare("UPDATE jobs SET state='queued',lease_until=NULL WHERE type=? AND state='running' AND lease_until<?").run(type, now);
+    const row = ctx.db.prepare("SELECT * FROM jobs WHERE state='queued' AND type=? ORDER BY created_at,id LIMIT 1").get(type) as JobRow | undefined;
+    if (!row) return undefined;
+    const claimed = ctx.db.prepare("UPDATE jobs SET state='running',attempts=attempts+1,lease_until=?,updated_at=? WHERE id=? AND state='queued'").run(now + 30000, now, row.id);
+    return claimed.changes ? row : undefined;
+  };
+  const launch = (type: string, handler: JobHandler, row: JobRow): void => {
+    lanes.set(type, (lanes.get(type) ?? 0) + 1);
+    const task: Promise<void> = execute(row, handler)
+      .catch(error => { app.log.error({ jobId: row.id, error }, '后台任务状态写回失败'); })
+      .finally(() => {
+        lanes.set(type, Math.max(0, (lanes.get(type) ?? 1) - 1));
+        settled.delete(task);
+      });
+    settled.add(task);
+  };
+  // Backup and maintenance already exclude each other inside their handlers; claim them through one gate
+  // so the second job waits for its turn instead of failing with MAINTENANCE_BUSY.
+  const exclusiveGroup = new Set(['backup', 'reconcile']);
+  const tick = (): void => {
+    if (closing) return;
+    const available = handlers.get(ctx);
+    if (!available?.size) return;
+    let exclusiveBusy = Boolean(ctx.db.prepare("SELECT 1 FROM jobs WHERE type IN ('backup','reconcile') AND state='running' AND lease_until>=? LIMIT 1").get(Date.now()));
+    for (const [type, handler] of available) {
+      if (exclusiveGroup.has(type)) {
+        if (exclusiveBusy) continue;
+        const row = claim(type);
+        if (!row) continue;
+        exclusiveBusy = true;
+        launch(type, handler, row);
+        continue;
+      }
+      const limit = limitFor(type);
+      while ((lanes.get(type) ?? 0) < limit) {
+        const row = claim(type);
+        if (!row) break;
+        launch(type, handler, row);
+      }
+    }
+  };
   const timer = setInterval(tick, 250);
   timer.unref();
-  app.addHook('onClose', async () => { closing = true; clearInterval(timer); await active; });
+  app.addHook('onClose', async () => { closing = true; clearInterval(timer); await Promise.allSettled([...settled]); });
   app.addHook('onReady', async () => { tick(); });
 }

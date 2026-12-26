@@ -22,10 +22,18 @@ const method = ref('');
 const interval = ref('day');
 const scale = computed(() => Math.max(1, ...summary.value?.series.map(point => point.bodyBytes) ?? []));
 const chart = computed(() => (summary.value?.series ?? []).filter(point => point.bodyBytes > 0).slice(-120));
+function utcOffset(timeZone: string, date: string): string {
+  const zone = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' }).formatToParts(new Date(`${date}T00:00:00Z`)).find(part => part.type === 'timeZoneName')?.value ?? 'GMT';
+  const match = /^GMT([+-])(\d{2}):?(\d{2})?$/.exec(zone);
+  return match ? `${match[1]}${match[2]}:${match[3] ?? '00'}` : 'Z';
+}
 async function load(): Promise<void> {
   await run(async () => {
-    const offset = timezone.value === 'UTC' ? 'Z' : '+08:00';
-    const params = new URLSearchParams({ from: new Date(`${from.value}T00:00:00${offset}`).toISOString(), to: new Date(new Date(`${to.value}T00:00:00${offset}`).getTime() + 86400000).toISOString(), tz: timezone.value, interval: interval.value });
+    const fromTime = new Date(`${from.value}T00:00:00${utcOffset(timezone.value, from.value)}`).getTime();
+    const end = new Date(`${to.value}T00:00:00Z`); end.setUTCDate(end.getUTCDate() + 1);
+    const endDate = end.toISOString().slice(0, 10);
+    const toTime = new Date(`${endDate}T00:00:00${utcOffset(timezone.value, endDate)}`).getTime();
+    const params = new URLSearchParams({ from: new Date(fromTime).toISOString(), to: new Date(toTime).toISOString(), tz: timezone.value, interval: interval.value });
     if (status.value) params.set('status', status.value);
     if (method.value) params.set('method', method.value);
     const [data, ranking] = await Promise.all([session.api<MetricsSummary>(`/metrics/summary?${params}`), session.api<{ items: MetricObject[]; truncated: boolean }>(`/metrics/objects?${params}`)]);

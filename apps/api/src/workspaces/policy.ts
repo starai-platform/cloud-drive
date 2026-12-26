@@ -41,18 +41,34 @@ export function rateLimitValue(value: unknown): number {
 }
 
 export const baseDownloadUrl = (ctx: AppContext, workspace: WorkspaceRow): string => `${ctx.config.downloadOrigin}/d/${encodeURIComponent(workspace.slug)}`;
+export const fileDownloadUrlForPath = (ctx: AppContext, workspace: WorkspaceRow, path: string): string =>
+  `${baseDownloadUrl(ctx, workspace)}/${path.split('/').map(encodeURIComponent).join('/')}`;
 export const fileDownloadUrl = (ctx: AppContext, workspace: WorkspaceRow, nodeId: string): string =>
-  `${baseDownloadUrl(ctx, workspace)}/${nodePath(ctx,nodeId).split('/').map(encodeURIComponent).join('/')}`;
+  fileDownloadUrlForPath(ctx, workspace, nodePath(ctx,nodeId));
 
-export function enforceDownloadPolicy(workspace: WorkspaceRow, request: FastifyRequest, reply: FastifyReply): void {
+const policyCache = new WeakMap<AppContext, Map<string, BlockList>>();
+function blockListFor(ctx: AppContext, workspace: WorkspaceRow): BlockList {
+  const cache = policyCache.get(ctx) ?? new Map<string, BlockList>();
+  policyCache.set(ctx, cache);
+  const key = `${workspace.id}:${workspace.policy_version}:${workspace.blocked_ips_json}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
   const block = new BlockList();
   const rules = blockedIpsValue(JSON.parse(workspace.blocked_ips_json) as unknown);
-  if(rules.length&&request.headers['x-cloud-drive-client-ip-status']==='unverified-proxy')fail(503,'CLIENT_IP_UNVERIFIED','当前代理尚未可信还原访客IP，无法应用空间IP黑名单',true);
   rules.forEach(rule => {
     const [address = '', prefix] = rule.split('/'); const family = isIP(address) === 4 ? 'ipv4' : 'ipv6';
     if (prefix === undefined) block.addAddress(address, family);
     else block.addSubnet(address, Number(prefix), family);
   });
+  while (cache.size >= 256) { const oldest = cache.keys().next().value; if (oldest === undefined) break; cache.delete(oldest); }
+  cache.set(key, block);
+  return block;
+}
+
+export function enforceDownloadPolicy(ctx: AppContext, workspace: WorkspaceRow, request: FastifyRequest, reply: FastifyReply): void {
+  const block = blockListFor(ctx, workspace);
+  const rules = JSON.parse(workspace.blocked_ips_json) as unknown[];
+  if(rules.length&&request.headers['x-cloud-drive-client-ip-status']==='unverified-proxy')fail(503,'CLIENT_IP_UNVERIFIED','当前代理尚未可信还原访客IP，无法应用空间IP黑名单',true);
   const address = request.ip; const family = isIP(address);
   if (!family || block.check(address, family === 4 ? 'ipv4' : 'ipv6')) fail(403, 'IP_BLOCKED', '当前IP不允许下载该空间文件');
   reply.header('X-Accel-Limit-Rate', String(workspace.download_rate_limit)).header('Cache-Control','private, no-store');

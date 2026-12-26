@@ -16,6 +16,7 @@ location ^~ /d/ {
     error_log /dev/null;
     gzip off;
     add_header Referrer-Policy no-referrer always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
     add_header Cache-Control "private, no-store" always;
     include /www/wwwroot/cloud-drive/deploy/nginx/proxy-common.inc;
     proxy_set_header Cookie "";
@@ -65,5 +66,9 @@ location / {
     try_files $uri $uri/ /index.html;
     add_header Cache-Control "no-cache";
     add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
     add_header Referrer-Policy same-origin always;
+    # Report-only first: review violations before switching to enforce. The SPA build emits no inline scripts.
+    add_header Content-Security-Policy-Report-Only "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self' blob:; form-action 'self'" always;
 }

@@ -74,7 +74,7 @@ async function registerOrphans(ctx: AppContext, now: number): Promise<{ discover
 
 export async function runMaintenance(ctx: AppContext, jobId: string = randomUUID(), now = Date.now()): Promise<Record<string, unknown>> {
   ctx.db.transaction(() => {
-    const blocking = ctx.db.prepare("SELECT id FROM jobs WHERE id<>? AND ((type='backup' AND state='running') OR (type='gc' AND state='running') OR (type='reconcile' AND state='running')) LIMIT 1").get(jobId);
+    const blocking = ctx.db.prepare("SELECT id FROM jobs WHERE id<>? AND ((type='backup' AND state IN ('queued','running')) OR (type='gc' AND state='running') OR (type='reconcile' AND state='running')) LIMIT 1").get(jobId);
     if (blocking) fail(409, 'MAINTENANCE_BUSY', '备份或其他维护任务正在执行', true);
     ctx.db.prepare("INSERT OR IGNORE INTO jobs(id,type,state,payload_json,lease_until,created_at,updated_at) VALUES (?,'reconcile','running',?,?,?,?)")
       .run(jobId, JSON.stringify({ ownerId: 'system', mode: 'maintenance' }), now + 30000, now, now);
@@ -95,6 +95,9 @@ export async function runMaintenance(ctx: AppContext, jobId: string = randomUUID
       verificationLabels: ctx.db.prepare("DELETE FROM settings WHERE key LIKE 'verification:%' AND json_extract(value_json,'$.expiresAt')<=?").run(now).changes,
       audit: ctx.db.prepare('DELETE FROM audit_events WHERE created_at<?').run(now - ctx.config.auditRetentionDays * day).changes,
       aggregates: ctx.db.prepare('DELETE FROM download_aggregates WHERE hour_utc<?').run(aggregateCutoff.toISOString()).changes,
+      // Terminal upload sessions are only removed after their parts directory is gone.
+      uploadSessions: ctx.db.prepare(`DELETE FROM upload_sessions WHERE state IN ('completed','failed','cancelled','expired') AND updated_at<=?
+        AND NOT EXISTS(SELECT 1 FROM upload_parts WHERE session_id=upload_sessions.id)`).run(now - ctx.config.uploadSessionRetentionDays * day).changes,
     })).immediate();
     const orphans = await registerOrphans(ctx, now);
     const result = { trash, uploads, lifecycle, orphans, completedAt: iso(Date.now()) };

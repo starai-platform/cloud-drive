@@ -30,7 +30,9 @@
     "gc:apply": "tsx --env-file-if-exists=.env apps/api/src/cli.ts gc:apply",
     "test:http": "vitest run --config vitest.http.config.ts",
     "test:windows": "vitest run --config vitest.windows.config.ts",
-    "restore:create": "tsx --env-file-if-exists=.env apps/api/src/cli.ts restore:create"
+    "restore:create": "tsx --env-file-if-exists=.env apps/api/src/cli.ts restore:create",
+    "metrics:collect": "tsx --env-file-if-exists=.env apps/api/src/cli.ts metrics:collect",
+    "maintenance:run": "tsx --env-file-if-exists=.env apps/api/src/cli.ts maintenance:run"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

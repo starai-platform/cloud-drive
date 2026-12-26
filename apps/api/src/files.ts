@@ -2,24 +2,27 @@ import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {AppContext,Principal} from './context.js';
 import {fail,objectBody,revisionValue,send,textValue} from './http.js';
-import {assertParent,assertPathLength,assertNodeUnlocked,authorizeNode,nodePath,subtreeSuffixBytes,validateName} from './files/shared.js';
+import {assertParent,assertPathLength,assertNodeUnlocked,authorizeNode,nodePath,nodePaths,subtreeSuffixBytes,validateName} from './files/shared.js';
 import {actorPayload,queueJob,registerJobHandler,validateJobActor} from './jobs.js';
 import {sendWorkspaceNode} from './workspaces/downloads.js';
-import {fileDownloadUrl} from './workspaces/policy.js';
-import {assertNodeWorkspace,assertSameWorkspace,getWorkspace,isWorkspaceRoot,nodeWorkspaceId,workspaceIdValue} from './workspaces/shared.js';
+import {fileDownloadUrlForPath} from './workspaces/policy.js';
+import {assertNodeWorkspace,assertSameWorkspace,getWorkspace,isWorkspaceRoot,nodeWorkspaceId,workspacesByIds,workspaceIdValue} from './workspaces/shared.js';
 
 type NodeRow={id:string;parent_id:string|null;workspace_id:string;kind:'file'|'folder';name:string;blob_sha256:string|null;revision:number;created_at:number;updated_at:number;deleted_at:number|null;trash_group:string|null;size_bytes:number|null;referenced:number};
 const selectNode=`SELECT n.*,b.size_bytes,EXISTS(SELECT 1 FROM public_assets a WHERE a.blob_sha256=n.blob_sha256 AND (a.state='ready' OR a.protected_until>strftime('%s','now')*1000 OR EXISTS(SELECT 1 FROM release_items i JOIN release_batches r ON r.id=i.batch_id WHERE i.asset_id=a.id AND r.protected=1))) AS referenced FROM nodes n LEFT JOIN blobs b ON b.sha256=n.blob_sha256`;
 const nodeDto=(row:NodeRow):Record<string,unknown>=>({id:row.id,parentId:row.parent_id,workspaceId:row.workspace_id,kind:row.kind,name:row.name,size:row.size_bytes,sha256:row.blob_sha256,revision:row.revision,createdAt:new Date(row.created_at).toISOString(),updatedAt:new Date(row.updated_at).toISOString(),deletedAt:row.deleted_at?new Date(row.deleted_at).toISOString():null,trashGroup:row.trash_group,referenced:!!row.referenced});
 function nodeDtos(ctx:AppContext,actor:Principal,rows:NodeRow[]):Record<string,unknown>[] {
   if(!rows.length)return [];
+  // Batched lookups: one query for workspaces and one recursive query for every path on the page.
+  const workspaces=workspacesByIds(ctx,rows.map(row=>row.workspace_id));
+  const paths=nodePaths(ctx,rows.map(row=>row.id));
   const assets=ctx.db.prepare(`SELECT a.node_id,a.object_key FROM public_assets a JOIN nodes n ON n.id=a.node_id AND n.kind='file' AND n.blob_sha256=a.blob_sha256 WHERE a.state='ready' AND a.node_id IN (${rows.map(()=>'?').join(',')}) ORDER BY a.object_key`).all(...rows.map(row=>row.id)) as {node_id:string;object_key:string}[];
   const urls=new Map<string,string>();
   for(const asset of assets){
     if(actor.kind==='token'&&!actor.prefixes.some(prefix=>asset.object_key.startsWith(prefix)))continue;
     if(!urls.has(asset.node_id))urls.set(asset.node_id,`${ctx.config.downloadOrigin}/${asset.object_key}`);
   }
-  return rows.map(row=>{const workspace=getWorkspace(ctx,row.workspace_id);return {...nodeDto(row),...(isWorkspaceRoot(ctx,row.id)?{name:workspace.name,parentId:null}:{}),publicUrl:urls.get(row.id)??null,downloadUrl:row.kind==='file'?fileDownloadUrl(ctx,workspace,row.id):null,downloadRequiresToken:workspace.visibility==='private'};});
+  return rows.map(row=>{const workspace=workspaces.get(row.workspace_id)!;return {...nodeDto(row),...(row.id===workspace.root_id?{name:workspace.name,parentId:null}:{}),publicUrl:urls.get(row.id)??null,downloadUrl:row.kind==='file'?fileDownloadUrlForPath(ctx,workspace,paths.get(row.id)??''):null,downloadRequiresToken:workspace.visibility==='private'};});
 }
 function getNode(ctx:AppContext,id:string,deleted=false):NodeRow {
   const row=ctx.db.prepare(`${selectNode} WHERE n.id=? ${deleted?'':'AND n.deleted_at IS NULL'}`).get(id) as NodeRow|undefined;
@@ -73,7 +76,9 @@ export async function registerFiles(app:FastifyInstance,ctx:AppContext):Promise<
     const direction=query.order==='desc'?'DESC':'ASC';
     const where=search?"n.name_key LIKE ? ESCAPE '\\'":"n.parent_id=?";const parameter=search?`%${q.replace(/[\\%_]/g,'\\$&')}%`:parentId;
     const rows=ctx.db.prepare(`${selectNode} WHERE n.deleted_at IS NULL AND n.workspace_id=? AND n.id<>? AND ${where} ORDER BY ${order} ${direction},n.id ${direction} LIMIT ? OFFSET ?`).all(workspace.id,workspace.root_id,parameter,limit+1,offset) as NodeRow[];
-    const permitted=rows.slice(0,limit).filter(row=>actor.kind==='user'||actor.prefixes.some(prefix=>`${nodePath(ctx,row.id)}/`.startsWith(prefix)||prefix.startsWith(`${nodePath(ctx,row.id)}/`)));
+    const page=rows.slice(0,limit);
+    let permitted:NodeRow[]=page;
+    if(actor.kind==='token'){const paths=nodePaths(ctx,page.map(row=>row.id));permitted=page.filter(row=>{const folder=`${paths.get(row.id)??''}/`;return actor.prefixes.some(prefix=>folder.startsWith(prefix)||prefix.startsWith(folder));});}
     return send(request,reply,{items:nodeDtos(ctx,actor,permitted),workspaceId:workspace.id,nextCursor:rows.length>limit?String(offset+limit):null,breadcrumbs:search?[]:breadcrumbs(ctx,parentId)});
   };
   app.get('/api/v1/files',(request,reply)=>list(request,reply));
@@ -101,7 +106,7 @@ export async function registerFiles(app:FastifyInstance,ctx:AppContext):Promise<
   });
   app.get<{Params:{id:string}}>('/api/v1/files/:id',async(request,reply)=>{const actor=ctx.auth(request,'file:read');const node=getNode(ctx,request.params.id);authorizeNode(ctx,actor,node.id);return send(request,reply,nodeDtos(ctx,actor,[node])[0]);});
   app.route<{Params:{id:string}}>({method:['GET','HEAD'],url:'/api/v1/files/:id/content',handler:async(request,reply)=>sendWorkspaceNode(ctx,request.params.id,request,reply)});
-  app.get('/api/v1/trash',async(request,reply)=>{const actor=ctx.auth(request,'file:read');const query=objectBody(request.query);const workspace=getWorkspace(ctx,workspaceIdValue(query.workspaceId));if(actor.kind==='token'&&workspace.id!=='default')fail(403,'FORBIDDEN','现有文件令牌只允许访问默认空间');const rows=ctx.db.prepare(`${selectNode} WHERE n.workspace_id=? AND n.deleted_at IS NOT NULL AND n.id=n.trash_group ORDER BY n.deleted_at DESC,n.id LIMIT 200`).all(workspace.id) as NodeRow[];return send(request,reply,{workspaceId:workspace.id,items:rows.filter(row=>actor.kind==='user'||actor.prefixes.some(prefix=>`${nodePath(ctx,row.id)}/`.startsWith(prefix))).map(row=>({...nodeDto(row),originalPath:nodePath(ctx,row.id),expiresAt:new Date(row.deleted_at!+ctx.config.trashRetentionDays*86400000).toISOString()}))});});
+  app.get('/api/v1/trash',async(request,reply)=>{const actor=ctx.auth(request,'file:read');const query=objectBody(request.query);const workspace=getWorkspace(ctx,workspaceIdValue(query.workspaceId));if(actor.kind==='token'&&workspace.id!=='default')fail(403,'FORBIDDEN','现有文件令牌只允许访问默认空间');const rows=ctx.db.prepare(`${selectNode} WHERE n.workspace_id=? AND n.deleted_at IS NOT NULL AND n.id=n.trash_group ORDER BY n.deleted_at DESC,n.id LIMIT 200`).all(workspace.id) as NodeRow[];const paths=nodePaths(ctx,rows.map(row=>row.id));const visible=rows.filter(row=>actor.kind==='user'||actor.prefixes.some(prefix=>`${paths.get(row.id)??''}/`.startsWith(prefix)));return send(request,reply,{workspaceId:workspace.id,items:visible.map(row=>({...nodeDto(row),originalPath:paths.get(row.id)??'',expiresAt:new Date(row.deleted_at!+ctx.config.trashRetentionDays*86400000).toISOString()}))});});
   app.post<{Params:{id:string}}>('/api/v1/trash/:id/restore',async(request,reply)=>{
     const actor=ctx.auth(request,'file:write');const node=getNode(ctx,request.params.id,true);authorizeNode(ctx,actor,node.id);assertNodeUnlocked(ctx,node.id,true);if(!node.deleted_at||node.id!==node.trash_group)fail(409,'INVALID_REQUEST','请选择回收站分组');
     const body=request.body===undefined?{}:objectBody(request.body);const parentId=textValue(body.parentId??node.parent_id);const {name,nameKey}=validateName(body.name??node.name);const requestedWorkspace=workspaceIdValue(body.workspaceId);if(requestedWorkspace)assertNodeWorkspace(ctx,node.id,requestedWorkspace);

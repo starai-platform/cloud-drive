@@ -9,8 +9,8 @@ import { downloadCredential, verifyDownloadToken } from './tokens.js';
 
 interface DownloadNode {id:string;name:string;kind:'file'|'folder';workspace_id:string;blob_sha256:string|null;deleted_at:number|null}
 
-async function workspaceBlob(ctx:AppContext,workspace:WorkspaceRow,node:DownloadNode,request:FastifyRequest,reply:FastifyReply):Promise<FastifyReply> {
-  enforceDownloadPolicy(workspace,request,reply);
+async function workspaceBlob(ctx:AppContext,workspace:WorkspaceRow,node:DownloadNode,request:FastifyRequest,reply:FastifyReply,policyApplied=false):Promise<FastifyReply> {
+  if(!policyApplied)enforceDownloadPolicy(ctx,workspace,request,reply);
   if(!node.blob_sha256||node.kind!=='file')fail(404,'NOT_FOUND','文件不存在');
   return sendBlob(request,reply,ctx,node.blob_sha256,node.name,false);
 }
@@ -19,7 +19,7 @@ export async function sendWorkspaceNode(ctx:AppContext,id:string,request:Fastify
   const node=ctx.db.prepare('SELECT id,name,kind,workspace_id,blob_sha256,deleted_at FROM nodes WHERE id=? AND deleted_at IS NULL').get(id) as DownloadNode|undefined;
   if(!node)fail(404,'NOT_FOUND','文件不存在');
   const workspace=getWorkspace(ctx,node.workspace_id);
-  enforceDownloadPolicy(workspace,request,reply);
+  enforceDownloadPolicy(ctx,workspace,request,reply);
   if(workspace.visibility==='private'){
     const credential=downloadCredential(request);
     if(typeof request.query==='object'&&request.query!==null&&'token' in request.query)verifyDownloadToken(ctx,workspace,node.id,credential);
@@ -28,7 +28,7 @@ export async function sendWorkspaceNode(ctx:AppContext,id:string,request:Fastify
       catch(error){if(!credential)throw error;verifyDownloadToken(ctx,workspace,node.id,credential);}
     }
   }
-  return workspaceBlob(ctx,workspace,node,request,reply);
+  return workspaceBlob(ctx,workspace,node,request,reply,true);
 }
 
 function decodedCanonicalSegments(request:FastifyRequest):{slug:string;segments:string[]} {
@@ -53,7 +53,7 @@ export async function registerWorkspaceDownloads(app:FastifyInstance,ctx:AppCont
     const {slug,segments}=decodedCanonicalSegments(request);
     const workspace=ctx.db.prepare('SELECT * FROM workspaces WHERE slug=?').get(slug) as WorkspaceRow|undefined;
     if(!workspace)fail(404,'NOT_FOUND','文件不存在');
-    enforceDownloadPolicy(workspace,request,reply);
+    enforceDownloadPolicy(ctx,workspace,request,reply);
     const credential=workspace.visibility==='private'?downloadCredential(request):undefined;
     if(workspace.visibility==='private'){
       const scope=verifyDownloadToken(ctx,workspace,undefined,credential);
@@ -71,6 +71,6 @@ export async function registerWorkspaceDownloads(app:FastifyInstance,ctx:AppCont
     }
     if(!result||result.kind!=='file')fail(404,'NOT_FOUND','文件不存在');
     if(workspace.visibility==='private')verifyDownloadToken(ctx,workspace,result.id,credential);
-    return workspaceBlob(ctx,workspace,result,request,reply);
+    return workspaceBlob(ctx,workspace,result,request,reply,true);
   }});
 }
